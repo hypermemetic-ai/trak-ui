@@ -9,10 +9,16 @@ import type { TrakEvent } from '../refs/types';
 export interface FacetClient {
   /** Find facets that are blocked by non-done dependencies */
   blocked(parentId?: string | null): AsyncGenerator<TrakEvent>;
+  /** Write facet subtree to disk as markdown for editing */
+  checkout(id: string, path: string): AsyncGenerator<TrakEvent>;
   /** Create a new facet (task / epic / note / anything). If authenticated, sets owner from auth context. */
   create(title: string, body?: string | null, parentId?: string | null, status?: string | null): AsyncGenerator<TrakEvent>;
   /** Delete a facet by UUID */
   delete(id: string): AsyncGenerator<TrakEvent>;
+  /** Show diff between checked-out files and trak state */
+  diff(path: string): AsyncGenerator<TrakEvent>;
+  /** Sync local file changes back into trak */
+  flush(path: string, force?: boolean | null): AsyncGenerator<TrakEvent>;
   /** Retrieve a single facet by UUID */
   get(id: string): AsyncGenerator<TrakEvent>;
   /** Search facets by regex pattern against title and body. Returns all matches. */
@@ -53,6 +59,11 @@ class FacetClientImpl implements FacetClient {
     yield* extractData<TrakEvent>(stream);
   }
 
+  async *checkout(id: string, path: string): AsyncGenerator<TrakEvent> {
+    const stream = this.rpc.call('facet.checkout', { id, path });
+    yield* extractData<TrakEvent>(stream);
+  }
+
   async *create(title: string, body?: string | null, parentId?: string | null, status?: string | null): AsyncGenerator<TrakEvent> {
     const stream = this.rpc.call('facet.create', { body, parent_id: parentId, status, title });
     yield* extractData<TrakEvent>(stream);
@@ -60,6 +71,16 @@ class FacetClientImpl implements FacetClient {
 
   async *delete(id: string): AsyncGenerator<TrakEvent> {
     const stream = this.rpc.call('facet.delete', { id });
+    yield* extractData<TrakEvent>(stream);
+  }
+
+  async *diff(path: string): AsyncGenerator<TrakEvent> {
+    const stream = this.rpc.call('facet.diff', { path });
+    yield* extractData<TrakEvent>(stream);
+  }
+
+  async *flush(path: string, force?: boolean | null): AsyncGenerator<TrakEvent> {
+    const stream = this.rpc.call('facet.flush', { force, path });
     yield* extractData<TrakEvent>(stream);
   }
 

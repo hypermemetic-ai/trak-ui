@@ -1,4 +1,4 @@
-import { createSignal, Show, onMount, onCleanup } from 'solid-js'
+import { createSignal, createMemo, Show, onMount, onCleanup } from 'solid-js'
 import { connect, type TrakConnection } from './core/connection'
 import {
   loadAuth,
@@ -7,12 +7,19 @@ import {
   setAuthCookie,
   type AuthState,
 } from './core/auth'
+import { createScopeStore } from './core/scope-store'
 import type { UserInfo } from './core/types'
 import type { TrakEvent } from './lib/trak/refs/types'
 import { LoginForm } from './components/LoginForm'
-import { TrakCanvas } from './components/TrakCanvas'
+import { ScopeView } from './components/ScopeView'
 
-const TRAK_URL = 'ws://localhost:44107'
+// Same-origin WebSocket via the vite proxy — see vite.config.ts. This puts
+// the WS on the page's origin (localhost:3000) so the access_token cookie
+// flows on upgrade. In production replace with the production proxy URL.
+const TRAK_URL =
+  typeof window !== 'undefined'
+    ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/trak`
+    : 'ws://127.0.0.1:44107'
 
 export function App() {
   const [auth, setAuth] = createSignal<AuthState>({
@@ -102,6 +109,18 @@ export function App() {
     }
   }
 
+  // Recreate the store whenever the connection changes (login / logout / reconnect).
+  const store = createMemo(() => {
+    const c = conn()
+    const s = c ? createScopeStore(c) : null
+    // Expose for Playwright tests (so they can drive focal directly without
+    // needing the target node to be visible in the current Sigma scope).
+    if (typeof window !== 'undefined') {
+      ;(window as unknown as { __trakStore?: unknown }).__trakStore = s
+    }
+    return s
+  })
+
   const handleLogout = () => {
     conn()?.disconnect()
     setConn(null)
@@ -115,7 +134,7 @@ export function App() {
         <div class="banner error">{bootError()}</div>
       </Show>
       <Show
-        when={auth().token && conn()}
+        when={auth().token && conn() && store()}
         fallback={<LoginForm onLogin={handleLogin} />}
       >
         <header class="app-header">
@@ -125,7 +144,7 @@ export function App() {
             logout
           </button>
         </header>
-        <TrakCanvas conn={conn()!} />
+        <ScopeView store={store()!} conn={conn()!} />
       </Show>
     </div>
   )

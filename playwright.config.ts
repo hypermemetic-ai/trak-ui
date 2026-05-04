@@ -1,0 +1,17 @@
+import { defineConfig } from '@playwright/test'
+
+// Vite is assumed to already be running on :3000 (see /tmp/trak-ui.log).
+// We don't auto-start it, because the trak server + codegen pipeline lives
+// outside of vite and rebuilding both for each test run would be slow.
+export default defineConfig({
+  testDir: './tests',
+  // The single big screenshot test does ~30 captures including treemap loads
+  // (~900 nodes via individual facet.list calls) and a flow BFS. 90s gives
+  // plenty of headroom.
+  timeout: 90_000,
+  use: {
+    baseURL: 'http://localhost:3000',
+    viewport: { width: 1600, height: 1000 },
+  },
+  reporter: [['list']],
+})
