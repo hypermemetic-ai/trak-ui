@@ -1,0 +1,18 @@
+{
+  "schema": "1.0",
+  "language": "typescript",
+  "backend": "trak",
+  "url": "ws://localhost:44107",
+  "packageManager": "bun",
+  "watch": {
+    "pollInterval": 1000,
+    "hotReload": false
+  },
+  "targets": {
+    "client": {
+      "generate": ["transport", "rpc", "plugins"],
+      "transport": "ws",
+      "outputDir": "src/lib/trak"
+    }
+  }
+}

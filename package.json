@@ -1,0 +1,26 @@
+{
+  "name": "trak-ui",
+  "type": "module",
+  "scripts": {
+    "codegen": "synapse-cc build typescript trak --output src/lib/trak",
+    "dev": "bun run codegen && vite",
+    "build": "bun run codegen && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^25.6.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.10",
+    "vite-plugin-solid": "^2.11.12"
+  },
+  "peerDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "solid-js": "^1.9.12",
+    "ws": "^8.20.0"
+  }
+}
