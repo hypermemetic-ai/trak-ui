@@ -5,6 +5,9 @@ import { defineConfig } from '@playwright/test'
 // outside of vite and rebuilding both for each test run would be slow.
 export default defineConfig({
   testDir: './tests',
+  // Only pick up Playwright spec files. Unit tests live in *.test.ts and run
+  // under bun (which knows about bun:test imports Playwright cannot resolve).
+  testMatch: /.*\.spec\.ts$/,
   // The single big screenshot test does ~30 captures including treemap loads
   // (~900 nodes via individual facet.list calls) and a flow BFS. 90s gives
   // plenty of headroom.

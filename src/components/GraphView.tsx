@@ -1,4 +1,4 @@
-import { createSignal, createMemo, Show } from 'solid-js'
+import { batch, createSignal, createMemo, Show } from 'solid-js'
 import type { ScopeStore } from '@core/scope-store'
 import { filterNodes } from '@core/graph'
 import type { LayoutKind } from '@core/layouts'
@@ -11,10 +11,9 @@ export interface GraphViewProps {
 
 export function GraphView(props: GraphViewProps) {
   const [bundlingEnabled, setBundlingEnabled] = createSignal(true)
-  // Default to radial: with ~14–18 nodes per scope (see scope-store maxDepth),
-  // a single ring around the origin reads as a "constellation at the current
-  // scope" and keeps every label legible.
-  const [layout, setLayout] = createSignal<LayoutKind>('radial')
+  // Layout is owned by ScopeStore (URL-3) so the chosen layout participates
+  // in URL sync without prop-piping. GraphView reads/writes through the
+  // store; the local picker just calls setLayout.
   let controllerRef: SigmaController | null = null
 
   const highlighted = createMemo(() => {
@@ -28,6 +27,12 @@ export function GraphView(props: GraphViewProps) {
   // Always set focal so the flow view picks up the most recently clicked
   // node when the user switches to it. A null id comes from a stage click
   // — clear focus without changing scope or focal.
+  //
+  // Wrap setFocal + drill (or setFocused) in batch so the store -> URL effect
+  // fires ONCE per click. Without batch, setFocal would replaceState first
+  // and drill would pushState second, polluting the prior history entry with
+  // an intermediate (focal=target) state and losing the user's prior focal
+  // on browser-back (URL-3 drill-from-search semantics).
   const handleNodeClick = (id: string | null): void => {
     if (id === null) {
       props.store.setFocused(null)
@@ -37,12 +42,14 @@ export function GraphView(props: GraphViewProps) {
     if (!g) return
     const node = g.byId.get(id)
     if (!node) return
-    props.store.setFocal(id)
-    if (node.childCount > 0) {
-      props.store.drill(id, node.title)
-    } else {
-      props.store.setFocused(id)
-    }
+    batch(() => {
+      props.store.setFocal(id)
+      if (node.childCount > 0) {
+        props.store.drill(id, node.title)
+      } else {
+        props.store.setFocused(id)
+      }
+    })
   }
 
   return (
@@ -65,8 +72,8 @@ export function GraphView(props: GraphViewProps) {
       </button>
       <select
         class="overlay layout-picker"
-        value={layout()}
-        onChange={(e) => setLayout(e.currentTarget.value as LayoutKind)}
+        value={props.store.layout()}
+        onChange={(e) => props.store.setLayout(e.currentTarget.value as LayoutKind)}
         title="Layout algorithm"
       >
         <option value="tree">tree</option>
@@ -79,7 +86,7 @@ export function GraphView(props: GraphViewProps) {
           highlighted={highlighted}
           focused={props.store.focused}
           bundlingEnabled={bundlingEnabled}
-          layout={layout}
+          layout={props.store.layout}
           onFocus={handleNodeClick}
           onController={(c) => (controllerRef = c)}
         />
