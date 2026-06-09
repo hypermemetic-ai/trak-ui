@@ -2,6 +2,7 @@ import { Show, createMemo } from 'solid-js'
 import type { ScopeStore } from '@core/scope-store'
 import type { TrakConnection } from '@core/connection'
 import { filterNodes } from '@core/graph'
+import { createInboxStore } from '@core/inbox-store'
 import { SearchBar } from './SearchBar'
 import { Breadcrumb } from './Breadcrumb'
 import { ViewSwitcher } from './ViewSwitcher'
@@ -11,6 +12,7 @@ import { ListView } from './ListView'
 import { TreeView } from './TreeView'
 import { TreemapView } from './TreemapView'
 import { FlowView } from './FlowView'
+import { InboxView } from './InboxView'
 import { DetailPanel } from './DetailPanel'
 
 export interface ScopeViewProps {
@@ -20,6 +22,11 @@ export interface ScopeViewProps {
 
 export function ScopeView(props: ScopeViewProps) {
   const s = props.store
+
+  // One inbox store per connection — created here (not inside InboxView) so
+  // the pending-count badge on the view switcher is live before the inbox
+  // tab is ever opened. createMemo tracks props.conn for login/logout swaps.
+  const inbox = createMemo(() => createInboxStore(props.conn))
 
   // Aggregate match count across views — uses the same predicate as the
   // graph search highlight so the count matches what the user sees.
@@ -39,7 +46,11 @@ export function ScopeView(props: ScopeViewProps) {
           matchCount={matchCount()}
         />
         <Breadcrumb scope={s.scope()} onNavigate={s.navigateTo} />
-        <ViewSwitcher value={s.view()} onChange={s.setView} />
+        <ViewSwitcher
+          value={s.view()}
+          onChange={s.setView}
+          inboxCount={inbox().pendingCount()}
+        />
       </div>
       <main class="scope-main">
         <Show when={s.loading()}>
@@ -65,6 +76,9 @@ export function ScopeView(props: ScopeViewProps) {
         </Show>
         <Show when={s.view() === 'flow'}>
           <FlowView store={s} conn={props.conn} />
+        </Show>
+        <Show when={s.view() === 'inbox'}>
+          <InboxView inbox={inbox()} onNavigate={s.setFocused} />
         </Show>
       </main>
       <Show when={s.focused()}>

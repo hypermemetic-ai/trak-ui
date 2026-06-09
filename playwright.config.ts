@@ -13,7 +13,9 @@ export default defineConfig({
   // plenty of headroom.
   timeout: 90_000,
   use: {
-    baseURL: 'http://localhost:3000',
+    // Override with PW_BASE_URL to test a vite instance on another port
+    // (e.g. a stacked-worktree dev server on :3100).
+    baseURL: process.env.PW_BASE_URL ?? 'http://localhost:3000',
     viewport: { width: 1600, height: 1000 },
   },
   reporter: [['list']],

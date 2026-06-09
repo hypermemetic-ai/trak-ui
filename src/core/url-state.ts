@@ -36,6 +36,7 @@ const VALID_VIEWS: ReadonlySet<ViewKind> = new Set<ViewKind>([
   'tree',
   'treemap',
   'flow',
+  'inbox',
 ])
 
 const VALID_LAYOUTS: ReadonlySet<LayoutKind> = new Set<LayoutKind>([

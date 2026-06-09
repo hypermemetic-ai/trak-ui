@@ -173,7 +173,7 @@ describe('round-trip', () => {
   })
 
   test('round-trips through every view kind', () => {
-    for (const view of ['graph', 'board', 'list', 'tree', 'treemap', 'flow'] as const) {
+    for (const view of ['graph', 'board', 'list', 'tree', 'treemap', 'flow', 'inbox'] as const) {
       const s: UrlState = { ...defaultUrlState(), view, scope: ['a'] }
       expect(parseUrl(serializeState(s))).toEqual(s)
     }

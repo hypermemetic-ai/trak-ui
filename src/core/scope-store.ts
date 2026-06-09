@@ -36,7 +36,7 @@ export interface ScopeFrame {
   title: string
 }
 
-export type ViewKind = 'graph' | 'board' | 'list' | 'tree' | 'treemap' | 'flow'
+export type ViewKind = 'graph' | 'board' | 'list' | 'tree' | 'treemap' | 'flow' | 'inbox'
 
 export interface ScopeStore {
   scope: Accessor<ScopeFrame[]>
