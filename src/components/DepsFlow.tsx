@@ -1,5 +1,9 @@
+// Dependency flow — the old top-level FlowView absorbed into the detail
+// panel's "deps" tab. The focal facet is the selected facet, full stop: the
+// "click a node somewhere else, then switch tabs" dance is gone. Layout and
+// rendering logic are unchanged from FlowView.
+
 import { Show, For, createSignal, createMemo, createEffect } from 'solid-js'
-import type { ScopeStore } from '@core/scope-store'
 import { loadFlow, type FlowGraph, type FlowNode } from '@core/dep-flow'
 import type { TrakConnection } from '@core/connection'
 
@@ -15,9 +19,9 @@ const STATUS_COLORS: Record<string, string> = {
   epic: '#a371f7',
 }
 
-// Layout constants — chosen so labels stay readable at default zoom and
-// chains of ~5 layers x ~6 siblings fit on a 1280px viewport without
-// horizontal scroll. Bigger graphs scroll within .flow-canvas-wrap.
+// Layout constants — chosen so labels stay readable at default zoom. The
+// panel is narrower than the old full-page flow view; bigger graphs scroll
+// within .flow-canvas-wrap.
 const NODE_W = 200
 const NODE_H = 50
 const LAYER_GAP = 100
@@ -37,24 +41,21 @@ interface PositionedFlow {
   focal: FlowNode | null
 }
 
-export interface FlowViewProps {
-  store: ScopeStore
+export interface DepsFlowProps {
   conn: TrakConnection
+  focalId: string
+  /** Select another facet (clicking a node in the flow). */
+  onNavigate?: (facetId: string) => void
 }
 
-export function FlowView(props: FlowViewProps) {
+export function DepsFlow(props: DepsFlowProps) {
   const [flow, setFlow] = createSignal<FlowGraph | null>(null)
   const [loading, setLoading] = createSignal(false)
   const [transitive, setTransitive] = createSignal(true)
 
-  // Reload whenever the focal id or transitive toggle changes. Loading is
-  // async — show an overlay while it happens.
+  // Reload whenever the focal id or transitive toggle changes.
   createEffect(() => {
-    const focalId = props.store.focal()
-    if (!focalId) {
-      setFlow(null)
-      return
-    }
+    const focalId = props.focalId
     const wantTransitive = transitive()
     setLoading(true)
     void (async () => {
@@ -74,8 +75,6 @@ export function FlowView(props: FlowViewProps) {
 
   // Compute per-layer positions. Layers are sorted top-to-bottom from
   // most-upstream (most negative) to most-downstream (most positive).
-  // Within a layer, siblings sort alphabetically and are centered as a
-  // group horizontally so the focal stays visually centered.
   const positioned = createMemo<PositionedFlow>(() => {
     const f = flow()
     if (!f || f.nodes.length === 0) {
@@ -140,18 +139,14 @@ export function FlowView(props: FlowViewProps) {
   })
 
   // Edge geometry helper — vertical Bezier between bottom-of-from and
-  // top-of-to. Direction in the visual graph is upstream → downstream
-  // (top → bottom), but `depends_on` is from-depends-on-to. So we draw
-  // edges from `to` (upstream layer, smaller layer number) DOWN to
-  // `from` (downstream, larger layer number) so arrowheads point in
-  // execution order.
+  // top-of-to. `depends_on` is from-depends-on-to, so we draw edges from
+  // `to` (upstream layer) DOWN to `from` (downstream) so arrowheads point
+  // in execution order.
   const renderEdge = (e: { fromId: string; toId: string }) => {
     const layout = positioned()
     const from = layout.nodes.find((n) => n.id === e.fromId)
     const to = layout.nodes.find((n) => n.id === e.toId)
     if (!from || !to) return null
-    // Visual: arrow from upstream to downstream. Upstream = smaller layer
-    // = higher up. e.toId is the upstream side of `depends_on`.
     const upstream = to
     const downstream = from
     const isCritical =
@@ -177,20 +172,11 @@ export function FlowView(props: FlowViewProps) {
     s.length > max ? s.slice(0, max - 1) + '…' : s
 
   return (
-    <div class="flow-view">
-      <Show when={!props.store.focal()}>
-        <div class="empty-state">
-          <p>pick a facet to see its dependency flow</p>
-          <p class="hint">
-            click any node in the graph, list, board, or tree views — then
-            switch back here
-          </p>
-        </div>
-      </Show>
-      <Show when={props.store.focal() && loading()}>
+    <div class="flow-view deps-flow">
+      <Show when={loading()}>
         <div class="overlay">loading flow…</div>
       </Show>
-      <Show when={props.store.focal() && !loading() && flow()}>
+      <Show when={!loading() && flow()}>
         <div class="flow-controls">
           <label>
             <input
@@ -200,12 +186,9 @@ export function FlowView(props: FlowViewProps) {
             />
             transitive (full chain)
           </label>
-          <button type="button" onClick={() => props.store.setFocal(null)}>
-            clear focal
-          </button>
         </div>
         <Show
-          when={(flow()?.nodes.length ?? 0) > 0}
+          when={(flow()?.nodes.length ?? 0) > 1 || (flow()?.edges.length ?? 0) > 0}
           fallback={
             <div class="empty-state">
               <p>no dependencies for this facet</p>
@@ -259,12 +242,7 @@ export function FlowView(props: FlowViewProps) {
                     <g
                       transform={`translate(${n.x}, ${n.y})`}
                       class="flow-node"
-                      onClick={() => {
-                        // Re-focus the flow on this node. Also drives any
-                        // detail panel that listens to focused state.
-                        props.store.setFocal(n.id)
-                        props.store.setFocused(n.id)
-                      }}
+                      onClick={() => props.onNavigate?.(n.id)}
                     >
                       <rect
                         width={NODE_W}

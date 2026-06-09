@@ -121,25 +121,31 @@ export function TreemapView(props: { store: ScopeStore }) {
     relayout()
   }
 
-  const onClick = (e: MouseEvent): void => {
+  /** Hit-test the topmost rect at the event position. rects are sorted
+   *  shallowest first, so iterate backwards. */
+  const hitTest = (e: MouseEvent): TreemapRect | null => {
     const bounds = canvasEl.getBoundingClientRect()
     const x = e.clientX - bounds.left
     const y = e.clientY - bounds.top
-    // rects are sorted shallowest first; the topmost (smallest containing) is
-    // the last one in render order, so iterate backwards.
     for (let i = rects.length - 1; i >= 0; i--) {
       const r = rects[i]
-      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-        const node = props.store.treemapGraph()?.byId.get(r.id)
-        // Set focal so the flow view picks up this node when switched to.
-        props.store.setFocal(r.id)
-        if (node && (node.childCount ?? 0) > 0) {
-          props.store.drill(r.id, r.title)
-        } else {
-          props.store.setFocused(r.id)
-        }
-        return
-      }
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r
+    }
+    return null
+  }
+
+  // One click idiom: click = select (detail panel), double-click = drill.
+  const onClick = (e: MouseEvent): void => {
+    const r = hitTest(e)
+    if (r) props.store.setSelected(r.id)
+  }
+
+  const onDoubleClick = (e: MouseEvent): void => {
+    const r = hitTest(e)
+    if (!r) return
+    const node = props.store.treemapGraph()?.byId.get(r.id)
+    if (node && (node.childCount ?? 0) > 0) {
+      props.store.drill(r.id, r.title)
     }
   }
 
@@ -148,9 +154,11 @@ export function TreemapView(props: { store: ScopeStore }) {
     observer.observe(containerEl)
     resize()
     canvasEl.addEventListener('click', onClick)
+    canvasEl.addEventListener('dblclick', onDoubleClick)
     onCleanup(() => {
       observer.disconnect()
       canvasEl.removeEventListener('click', onClick)
+      canvasEl.removeEventListener('dblclick', onDoubleClick)
     })
   })
 

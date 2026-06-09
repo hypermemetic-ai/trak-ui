@@ -1,11 +1,12 @@
-// Unit tests for src/core/url-state.ts (URL-2).
+// Unit tests for src/core/url-state.ts (nav-consolidation v2).
 //
-// Every row in the URL-2 ticket's input/output tables is asserted here, plus
-// a round-trip property and the classifyTransition equality contract.
+// Covers pathname routing (/inbox, /b, /b/:id), param parsing, deterministic
+// serialization, round-trips, the push/replace transition contract, the
+// drill-from-search rule, and the legacy v1 redirect shim.
 
 import { describe, expect, test } from 'bun:test'
 import {
-  parseUrl,
+  parseLocation,
   serializeState,
   classifyTransition,
   applyDrillFromSearch,
@@ -13,302 +14,360 @@ import {
   type UrlState,
 } from '../src/core/url-state'
 
-describe('parseUrl', () => {
-  test('empty string yields defaults', () => {
-    expect(parseUrl('')).toEqual({
-      scope: [],
-      view: 'graph',
-      focal: null,
+describe('parseLocation — destinations', () => {
+  test('"/" with no params yields the default landing (/inbox)', () => {
+    expect(parseLocation('/', '')).toEqual({
+      dest: 'inbox',
+      facetId: null,
+      lens: 'outline',
+      sel: null,
       q: '',
       layout: 'radial',
     })
   })
 
-  test('bare ? yields defaults', () => {
-    expect(parseUrl('?')).toEqual(defaultUrlState())
+  test('"/inbox" parses as inbox', () => {
+    const s = parseLocation('/inbox', '')
+    expect(s.dest).toBe('inbox')
+    expect(s.facetId).toBeNull()
   })
 
-  test('?scope=a,b,c parses scope, rest defaults', () => {
-    const s = parseUrl('?scope=a,b,c')
-    expect(s.scope).toEqual(['a', 'b', 'c'])
-    expect(s.view).toBe('graph')
-    expect(s.focal).toBeNull()
-    expect(s.q).toBe('')
-    expect(s.layout).toBe('radial')
+  test('"/b" parses as browse at the workspace root', () => {
+    const s = parseLocation('/b', '')
+    expect(s.dest).toBe('browse')
+    expect(s.facetId).toBeNull()
+    expect(s.lens).toBe('outline')
   })
 
-  test('?view=flow parses view, rest defaults', () => {
-    const s = parseUrl('?view=flow')
-    expect(s.view).toBe('flow')
-    expect(s.scope).toEqual([])
-    expect(s.focal).toBeNull()
+  test('"/b/<id>" parses the scope facet id', () => {
+    const s = parseLocation('/b/abc-123', '')
+    expect(s.dest).toBe('browse')
+    expect(s.facetId).toBe('abc-123')
   })
 
-  test('?focal=x parses focal, rest defaults', () => {
-    const s = parseUrl('?focal=x')
-    expect(s.focal).toBe('x')
-    expect(s.view).toBe('graph')
+  test('trailing slashes are tolerated', () => {
+    expect(parseLocation('/inbox/', '').dest).toBe('inbox')
+    expect(parseLocation('/b/abc/', '').facetId).toBe('abc')
   })
 
-  test('?q=auth parses q, rest defaults', () => {
-    const s = parseUrl('?q=auth')
-    expect(s.q).toBe('auth')
+  test('unknown pathname falls back to default landing', () => {
+    const s = parseLocation('/nonsense', '')
+    expect(s).toEqual(defaultUrlState())
+  })
+})
+
+describe('parseLocation — params', () => {
+  test('?lens=graph parses lens, rest defaults', () => {
+    const s = parseLocation('/b', '?lens=graph')
+    expect(s.lens).toBe('graph')
+    expect(s.sel).toBeNull()
   })
 
-  test('?layout=tree parses layout, rest defaults', () => {
-    const s = parseUrl('?layout=tree')
-    expect(s.layout).toBe('tree')
+  test('every lens kind parses', () => {
+    for (const lens of ['outline', 'graph', 'board', 'map'] as const) {
+      expect(parseLocation('/b', `?lens=${lens}`).lens).toBe(lens)
+    }
   })
 
-  test('?view=invalid falls back to default graph', () => {
-    const s = parseUrl('?view=invalid')
-    expect(s.view).toBe('graph')
+  test('?lens=invalid falls back to outline', () => {
+    expect(parseLocation('/b', '?lens=invalid').lens).toBe('outline')
   })
 
-  test('?layout=invalid falls back to default radial', () => {
-    const s = parseUrl('?layout=invalid')
-    expect(s.layout).toBe('radial')
+  test('?sel=<id> parses selection on browse', () => {
+    expect(parseLocation('/b', '?sel=x').sel).toBe('x')
   })
 
-  test('?scope= (empty value) parses as []', () => {
-    const s = parseUrl('?scope=')
-    expect(s.scope).toEqual([])
+  test('?sel=<id> parses selection on inbox too', () => {
+    expect(parseLocation('/inbox', '?sel=x').sel).toBe('x')
   })
 
-  test('?scope=a,,b drops empty entries', () => {
-    const s = parseUrl('?scope=a,,b')
-    expect(s.scope).toEqual(['a', 'b'])
+  test('?q=auth parses q on browse', () => {
+    expect(parseLocation('/b', '?q=auth').q).toBe('auth')
   })
 
-  test('accepts query string without leading ?', () => {
-    const s = parseUrl('scope=a,b&view=flow')
-    expect(s.scope).toEqual(['a', 'b'])
-    expect(s.view).toBe('flow')
+  test('q is ignored on inbox (inbox has its own filter)', () => {
+    expect(parseLocation('/inbox', '?q=auth').q).toBe('')
   })
 
   test('decodes percent-encoded q value', () => {
-    const s = parseUrl('?q=hello%20world')
-    expect(s.q).toBe('hello world')
+    expect(parseLocation('/b', '?q=hello%20world').q).toBe('hello world')
   })
 
-  test('combined params parse together in any order', () => {
-    const s = parseUrl('?layout=force&q=auth&focal=x&view=flow&scope=a,b')
+  test('?layout=tree parses layout', () => {
+    expect(parseLocation('/b', '?layout=tree').layout).toBe('tree')
+  })
+
+  test('?layout=invalid falls back to radial', () => {
+    expect(parseLocation('/b', '?layout=invalid').layout).toBe('radial')
+  })
+
+  test('combined params parse together', () => {
+    const s = parseLocation('/b/abc', 'layout=force&q=auth&sel=x&lens=graph')
     expect(s).toEqual({
-      scope: ['a', 'b'],
-      view: 'flow',
-      focal: 'x',
+      dest: 'browse',
+      facetId: 'abc',
+      lens: 'graph',
+      sel: 'x',
       q: 'auth',
       layout: 'force',
     })
+  })
+})
+
+describe('parseLocation — legacy v1 shim', () => {
+  test('?view=inbox redirects to /inbox', () => {
+    const s = parseLocation('/', '?view=inbox')
+    expect(s.dest).toBe('inbox')
+  })
+
+  test('?scope=a,b&view=flow maps to browse at deepest scope', () => {
+    const s = parseLocation('/', '?scope=a,b&view=flow')
+    expect(s.dest).toBe('browse')
+    expect(s.facetId).toBe('b')
+    expect(s.lens).toBe('outline') // flow lives in the detail panel now
+  })
+
+  test('?view=treemap maps to the map lens', () => {
+    expect(parseLocation('/', '?view=treemap').lens).toBe('map')
+  })
+
+  test('?view=list and ?view=tree map to outline', () => {
+    expect(parseLocation('/', '?view=list').lens).toBe('outline')
+    expect(parseLocation('/', '?view=tree').lens).toBe('outline')
+  })
+
+  test('?view=graph and ?view=board map 1:1', () => {
+    expect(parseLocation('/', '?view=graph').lens).toBe('graph')
+    expect(parseLocation('/', '?view=board').lens).toBe('board')
+  })
+
+  test('legacy focal becomes sel', () => {
+    const s = parseLocation('/', '?focal=x&view=flow')
+    expect(s.sel).toBe('x')
+    expect(s.dest).toBe('browse')
+  })
+
+  test('legacy q and layout are preserved', () => {
+    const s = parseLocation('/', '?scope=a&view=graph&q=auth&layout=force')
+    expect(s.q).toBe('auth')
+    expect(s.layout).toBe('force')
+  })
+
+  test('bare ?scope=a (no view) lands on browse at a', () => {
+    const s = parseLocation('/', '?scope=a')
+    expect(s.dest).toBe('browse')
+    expect(s.facetId).toBe('a')
+    expect(s.lens).toBe('graph') // legacy default view was graph
   })
 })
 
 describe('serializeState', () => {
-  test('all defaults yields empty string', () => {
-    expect(serializeState(defaultUrlState())).toBe('')
+  test('default state serializes to /inbox', () => {
+    expect(serializeState(defaultUrlState())).toBe('/inbox')
   })
 
-  test('scope=[a,b] only', () => {
-    const s: UrlState = { ...defaultUrlState(), scope: ['a', 'b'] }
-    expect(serializeState(s)).toBe('?scope=a,b')
+  test('browse at workspace serializes to /b', () => {
+    const s: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    expect(serializeState(s)).toBe('/b')
   })
 
-  test('scope=[a], view=flow', () => {
-    const s: UrlState = { ...defaultUrlState(), scope: ['a'], view: 'flow' }
-    expect(serializeState(s)).toBe('?scope=a&view=flow')
+  test('browse scope id goes in the path', () => {
+    const s: UrlState = { ...defaultUrlState(), dest: 'browse', facetId: 'abc' }
+    expect(serializeState(s)).toBe('/b/abc')
+  })
+
+  test('non-default lens serializes', () => {
+    const s: UrlState = { ...defaultUrlState(), dest: 'browse', lens: 'graph' }
+    expect(serializeState(s)).toBe('/b?lens=graph')
+  })
+
+  test('sel serializes on both destinations', () => {
+    expect(serializeState({ ...defaultUrlState(), sel: 'x' })).toBe('/inbox?sel=x')
+    expect(
+      serializeState({ ...defaultUrlState(), dest: 'browse', sel: 'x' }),
+    ).toBe('/b?sel=x')
   })
 
   test('q with space gets URL-encoded as %20', () => {
-    const s: UrlState = { ...defaultUrlState(), q: 'hello world' }
-    expect(serializeState(s)).toBe('?q=hello%20world')
+    const s: UrlState = { ...defaultUrlState(), dest: 'browse', q: 'hello world' }
+    expect(serializeState(s)).toBe('/b?q=hello%20world')
   })
 
-  test('explicit defaults are omitted', () => {
-    // focal=null, view=graph, layout=radial, q="", scope=[] are all defaults.
-    const s: UrlState = {
-      scope: [],
-      view: 'graph',
-      focal: null,
-      q: '',
-      layout: 'radial',
-    }
-    expect(serializeState(s)).toBe('')
+  test('q is not serialized on inbox', () => {
+    const s: UrlState = { ...defaultUrlState(), q: 'hello' }
+    expect(serializeState(s)).toBe('/inbox')
   })
 
-  test('param order is deterministic: scope, view, focal, q, layout', () => {
+  test('param order is deterministic: lens, sel, q, layout', () => {
     const s: UrlState = {
-      scope: ['a'],
-      view: 'flow',
-      focal: 'f',
+      dest: 'browse',
+      facetId: 'a',
+      lens: 'graph',
+      sel: 'f',
       q: 'auth',
       layout: 'tree',
     }
-    expect(serializeState(s)).toBe('?scope=a&view=flow&focal=f&q=auth&layout=tree')
+    expect(serializeState(s)).toBe('/b/a?lens=graph&sel=f&q=auth&layout=tree')
   })
 })
 
 describe('round-trip', () => {
-  test('parseUrl(serializeState(s)) === s for default', () => {
-    const s = defaultUrlState()
-    expect(parseUrl(serializeState(s))).toEqual(s)
+  function roundTrip(s: UrlState): UrlState {
+    const url = serializeState(s)
+    const qIdx = url.indexOf('?')
+    const path = qIdx === -1 ? url : url.slice(0, qIdx)
+    const search = qIdx === -1 ? '' : url.slice(qIdx)
+    return parseLocation(path, search)
+  }
+
+  test('round-trips the default state', () => {
+    expect(roundTrip(defaultUrlState())).toEqual(defaultUrlState())
   })
 
-  test('round-trips a populated state', () => {
+  test('round-trips a populated browse state', () => {
     const s: UrlState = {
-      scope: ['a', 'b', 'c'],
-      view: 'flow',
-      focal: 'x',
+      dest: 'browse',
+      facetId: 'abc-123',
+      lens: 'graph',
+      sel: 'x',
       q: 'auth',
       layout: 'force',
     }
-    expect(parseUrl(serializeState(s))).toEqual(s)
+    expect(roundTrip(s)).toEqual(s)
   })
 
-  test('round-trips a state with spaces and special chars in q', () => {
+  test('round-trips q with spaces and special chars', () => {
     const s: UrlState = {
       ...defaultUrlState(),
+      dest: 'browse',
       q: 'foo bar & baz=1',
     }
-    expect(parseUrl(serializeState(s))).toEqual(s)
+    expect(roundTrip(s)).toEqual(s)
   })
 
-  test('round-trips through every view kind', () => {
-    for (const view of ['graph', 'board', 'list', 'tree', 'treemap', 'flow', 'inbox'] as const) {
-      const s: UrlState = { ...defaultUrlState(), view, scope: ['a'] }
-      expect(parseUrl(serializeState(s))).toEqual(s)
+  test('round-trips through every lens kind', () => {
+    for (const lens of ['outline', 'graph', 'board', 'map'] as const) {
+      const s: UrlState = { ...defaultUrlState(), dest: 'browse', facetId: 'a', lens }
+      expect(roundTrip(s)).toEqual(s)
     }
   })
 
   test('round-trips through every layout kind', () => {
     for (const layout of ['tree', 'radial', 'force'] as const) {
-      const s: UrlState = { ...defaultUrlState(), layout, scope: ['a'] }
-      expect(parseUrl(serializeState(s))).toEqual(s)
+      const s: UrlState = { ...defaultUrlState(), dest: 'browse', layout }
+      expect(roundTrip(s)).toEqual(s)
     }
+  })
+
+  test('round-trips an inbox selection', () => {
+    const s: UrlState = { ...defaultUrlState(), sel: 'facet-1' }
+    expect(roundTrip(s)).toEqual(s)
   })
 })
 
 describe('classifyTransition', () => {
   test('identical returns none', () => {
-    const a = defaultUrlState()
-    const b = defaultUrlState()
-    expect(classifyTransition(a, b)).toBe('none')
+    expect(classifyTransition(defaultUrlState(), defaultUrlState())).toBe('none')
   })
 
   test('field-equal but referentially different returns none', () => {
     const a: UrlState = {
-      scope: ['x', 'y'],
-      view: 'flow',
-      focal: 'f',
+      dest: 'browse',
+      facetId: 'x',
+      lens: 'graph',
+      sel: 'f',
       q: 'auth',
       layout: 'tree',
     }
-    const b: UrlState = {
-      scope: ['x', 'y'],
-      view: 'flow',
-      focal: 'f',
-      q: 'auth',
-      layout: 'tree',
-    }
+    const b: UrlState = { ...a }
     expect(a).not.toBe(b)
-    expect(a.scope).not.toBe(b.scope)
     expect(classifyTransition(a, b)).toBe('none')
   })
 
-  test('scope changed returns push', () => {
+  test('dest changed returns push', () => {
     const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), scope: ['a'] }
+    const b: UrlState = { ...defaultUrlState(), dest: 'browse' }
     expect(classifyTransition(a, b)).toBe('push')
   })
 
-  test('view changed returns push', () => {
-    const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), view: 'flow' }
+  test('scope (facetId) changed returns push', () => {
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    const b: UrlState = { ...defaultUrlState(), dest: 'browse', facetId: 'a' }
     expect(classifyTransition(a, b)).toBe('push')
   })
 
-  test('focal-only change returns replace', () => {
+  test('lens-only change returns replace', () => {
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    const b: UrlState = { ...a, lens: 'graph' }
+    expect(classifyTransition(a, b)).toBe('replace')
+  })
+
+  test('sel-only change returns replace', () => {
     const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), focal: 'x' }
+    const b: UrlState = { ...defaultUrlState(), sel: 'x' }
     expect(classifyTransition(a, b)).toBe('replace')
   })
 
   test('q-only change returns replace', () => {
-    const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), q: 'auth' }
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    const b: UrlState = { ...a, q: 'auth' }
     expect(classifyTransition(a, b)).toBe('replace')
   })
 
   test('layout-only change returns replace', () => {
-    const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), layout: 'tree' }
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    const b: UrlState = { ...a, layout: 'tree' }
     expect(classifyTransition(a, b)).toBe('replace')
   })
 
   test('multiple categories including scope returns push', () => {
-    const a = defaultUrlState()
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
     const b: UrlState = {
-      scope: ['a'],
-      view: 'flow',
-      focal: 'x',
+      dest: 'browse',
+      facetId: 'a',
+      lens: 'graph',
+      sel: 'x',
       q: 'auth',
       layout: 'tree',
     }
     expect(classifyTransition(a, b)).toBe('push')
   })
 
-  test('multiple categories including view returns push', () => {
-    const a = defaultUrlState()
-    const b: UrlState = {
-      ...defaultUrlState(),
-      view: 'flow',
-      focal: 'x',
-      q: 'auth',
-    }
-    expect(classifyTransition(a, b)).toBe('push')
-  })
-
-  test('focal + q together (no scope/view) returns replace', () => {
-    const a = defaultUrlState()
-    const b: UrlState = { ...defaultUrlState(), focal: 'x', q: 'auth' }
+  test('sel + q together (no dest/scope) returns replace', () => {
+    const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
+    const b: UrlState = { ...a, sel: 'x', q: 'auth' }
     expect(classifyTransition(a, b)).toBe('replace')
   })
 })
 
 describe('applyDrillFromSearch', () => {
-  test('replaces scope, clears q and focal, preserves view and layout', () => {
+  test('replaces scope, clears q and sel, preserves lens and layout', () => {
     const prev: UrlState = {
-      scope: ['a', 'b'],
-      view: 'flow',
-      focal: 'x',
+      dest: 'browse',
+      facetId: 'a',
+      lens: 'graph',
+      sel: 'x',
       q: 'auth',
       layout: 'tree',
     }
-    const next = applyDrillFromSearch(prev, ['a', 'b', 'c'])
-    expect(next).toEqual({
-      scope: ['a', 'b', 'c'],
-      view: 'flow',
-      focal: null,
+    expect(applyDrillFromSearch(prev, 'b')).toEqual({
+      dest: 'browse',
+      facetId: 'b',
+      lens: 'graph',
+      sel: null,
       q: '',
       layout: 'tree',
     })
   })
 
-  test('does not mutate the input scope array', () => {
-    const prev = defaultUrlState()
-    const drilled = ['a']
-    const next = applyDrillFromSearch(prev, drilled)
-    drilled.push('mutated')
-    expect(next.scope).toEqual(['a'])
+  test('forces dest to browse', () => {
+    const next = applyDrillFromSearch(defaultUrlState(), 'a')
+    expect(next.dest).toBe('browse')
+    expect(next.facetId).toBe('a')
   })
 
-  test('works from a default state', () => {
-    const next = applyDrillFromSearch(defaultUrlState(), ['a'])
-    expect(next).toEqual({
-      scope: ['a'],
-      view: 'graph',
-      focal: null,
-      q: '',
-      layout: 'radial',
-    })
+  test('drilling to workspace (null) works', () => {
+    const prev: UrlState = { ...defaultUrlState(), dest: 'browse', facetId: 'a' }
+    expect(applyDrillFromSearch(prev, null).facetId).toBeNull()
   })
 })

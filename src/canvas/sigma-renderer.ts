@@ -86,6 +86,9 @@ export interface SigmaController {
 export interface SigmaCallbacks {
   onClickNode?: (id: string) => void
   onClickStage?: () => void
+  /** Double-click on a node. Sigma's default double-click zoom is
+   *  suppressed when this fires. */
+  onDoubleClickNode?: (id: string) => void
 }
 
 // ─── Node / edge attribute shapes (used internally) ───────────────────────
@@ -217,6 +220,13 @@ export function mountSigma(
   const wireInteraction = (s: Sigma<TrakNodeAttrs, TrakEdgeAttrs>): void => {
     s.on('clickNode', (e) => callbacks.onClickNode?.(e.node))
     s.on('clickStage', () => callbacks.onClickStage?.())
+    s.on('doubleClickNode', (e) => {
+      if (!callbacks.onDoubleClickNode) return
+      // Suppress Sigma's built-in double-click zoom — double-click means
+      // "drill" in trak, not "zoom in".
+      e.preventSigmaDefault()
+      callbacks.onDoubleClickNode(e.node)
+    })
     s.on('enterNode', (e) => {
       state.hovered = e.node
       container.style.cursor = 'pointer'
@@ -330,6 +340,11 @@ export function mountSigma(
       sigma.off('afterRender', onAfterRender)
       sigma.kill()
       overlay.destroy()
+      // Clear the test/devtools global if it still points at this instance —
+      // a remount (e.g. lens switch back to graph) re-registers it, and tests
+      // wait on its truthiness to detect the fresh Sigma.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if ((window as any).__sigma === sigma) (window as any).__sigma = undefined
     },
   }
 }

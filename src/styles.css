@@ -42,6 +42,39 @@ body {
   font-size: 13px;
 }
 
+/* Shell nav — the only two destinations. */
+.shell-nav {
+  display: flex;
+  gap: 2px;
+  background: #0d1117;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+}
+.shell-tab {
+  background: none;
+  border: none;
+  color: #8b949e;
+  padding: 4px 12px;
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 13px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.shell-tab:hover { color: #c9d1d9; }
+.shell-tab.active { background: #21262d; color: #c9d1d9; }
+.shell-tab .tab-badge {
+  background: #bf8700;
+  color: #0d1117;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 10px;
+  line-height: 1.4;
+}
+
 .app-header .logout {
   padding: 4px 10px;
   background: transparent;
@@ -303,7 +336,7 @@ body {
   grid-column: 2;
 }
 
-.detail-panel button {
+.detail-panel .detail-close {
   float: right;
   background: none;
   border: none;
@@ -314,8 +347,160 @@ body {
   padding: 0 4px;
 }
 
-.detail-panel button:hover {
+.detail-panel .detail-close:hover {
   color: #c9d1d9;
+}
+
+/* Ancestry crumb at the top of the panel — answers "where am I" even when
+   you arrived from the inbox, a URL, or a body link. */
+.detail-crumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  margin-bottom: 8px;
+  padding-right: 24px;
+}
+.detail-crumb .crumb {
+  background: none;
+  border: none;
+  color: #58a6ff;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font: inherit;
+  font-size: 11px;
+}
+.detail-crumb .crumb:hover:not(:disabled) { background: #21262d; }
+.detail-crumb .crumb:disabled {
+  color: #c9d1d9;
+  cursor: default;
+  font-weight: 600;
+}
+.detail-crumb .sep { color: #6e7681; }
+
+.detail-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0;
+  flex-wrap: wrap;
+}
+.detail-meta-row .meta { margin: 0; }
+
+.detail-scope-here {
+  background: none;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.detail-scope-here:hover { color: #c9d1d9; border-color: #58a6ff; }
+
+.detail-parent-link {
+  background: none;
+  border: none;
+  color: #58a6ff;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+}
+.detail-parent-link:hover { text-decoration: underline; }
+
+.detail-tabs {
+  display: flex;
+  gap: 2px;
+  margin: 12px 0 4px;
+  border-bottom: 1px solid #21262d;
+}
+.detail-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #8b949e;
+  padding: 4px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.detail-tab:hover { color: #c9d1d9; }
+.detail-tab.active {
+  color: #c9d1d9;
+  border-bottom-color: #f78166;
+}
+
+.detail-children {
+  list-style: none;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.detail-children li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.detail-child-link {
+  background: none;
+  border: none;
+  color: #c9d1d9;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-child-link:hover { color: #58a6ff; }
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #21262d;
+}
+
+/* Deps flow inside the panel: bounded height, scrolls both ways. */
+.detail-panel .deps-flow {
+  position: relative;
+  height: auto;
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  margin-top: 8px;
+}
+.detail-panel .deps-flow .flow-controls {
+  position: sticky;
+  top: 8px;
+  float: right;
+  margin: 8px;
+}
+.detail-panel .deps-flow .empty-state {
+  position: static;
+  transform: none;
+  padding: 32px 12px;
+}
+.detail-panel .deps-flow .overlay {
+  position: static;
+  transform: none;
+  border: none;
+  background: none;
+  padding: 24px 12px;
+  text-align: center;
 }
 
 .detail-panel h2 {
@@ -626,80 +811,33 @@ body {
   padding: 0;
 }
 
-/* View switcher */
-.view-switcher {
+/* Lens menu — Browse's secondary visualizations, one small control. */
+.lens-menu {
   display: flex;
   gap: 2px;
+  align-items: center;
   margin-left: auto;
   background: #161b22;
-  padding: 2px;
+  padding: 2px 2px 2px 8px;
   border-radius: 6px;
   border: 1px solid #30363d;
 }
-.view-tab {
+.lens-label {
+  color: #6e7681;
+  font-size: 11px;
+  margin-right: 4px;
+}
+.lens-tab {
   background: none;
   border: none;
   color: #8b949e;
   padding: 4px 10px;
   cursor: pointer;
   border-radius: 4px;
-  font-size: 13px;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.view-tab:hover { color: #c9d1d9; }
-.view-tab.active { background: #21262d; color: #c9d1d9; }
-.view-tab .icon { font-size: 12px; }
-.view-tab .tab-badge {
-  background: #bf8700;
-  color: #0d1117;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 10px;
-  line-height: 1.4;
-}
-
-/* ─── List view ──────────────────────────────────────────────────────────── */
-.list-view {
-  padding: 0;
-  overflow: auto;
-  height: 100%;
-}
-.list-view table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.list-view th {
-  text-align: left;
-  padding: 8px 12px;
-  font-weight: 600;
   font-size: 12px;
-  text-transform: uppercase;
-  color: #8b949e;
-  background: #161b22;
-  cursor: pointer;
-  user-select: none;
-  position: sticky;
-  top: 0;
-  border-bottom: 1px solid #30363d;
 }
-.list-view th:hover { color: #c9d1d9; }
-.list-view td {
-  padding: 8px 12px;
-  border-bottom: 1px solid #21262d;
-  font-size: 13px;
-}
-.list-view .list-row { cursor: pointer; }
-.list-view .list-row:hover { background: #161b22; }
-.list-view td.title { color: #c9d1d9; max-width: 600px; }
-.list-footer {
-  padding: 8px 12px;
-  color: #8b949e;
-  font-size: 12px;
-  border-top: 1px solid #30363d;
-}
+.lens-tab:hover { color: #c9d1d9; }
+.lens-tab.active { background: #21262d; color: #c9d1d9; }
 
 /* ─── Board view ─────────────────────────────────────────────────────────── */
 .board-view {
@@ -792,9 +930,45 @@ body {
   cursor: pointer;
   flex: 1;
   color: #c9d1d9;
+  user-select: none;
 }
 .tree-title:hover { color: #58a6ff; }
 .tree-count { color: #8b949e; font-size: 11px; }
+.tree-row.is-selected {
+  background: #1c2c43;
+  outline: 1px solid #1f6feb;
+  border-radius: 3px;
+}
+
+/* Outline toolbar — ListView's sort affordances absorbed into the tree. */
+.outline-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 8px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  background: #0d1117;
+  z-index: 2;
+}
+.outline-sort-label { color: #6e7681; }
+.outline-sort {
+  background: none;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.outline-sort:hover { color: #c9d1d9; border-color: #58a6ff; }
+.outline-count {
+  margin-left: auto;
+  color: #6e7681;
+  font-size: 11px;
+}
 
 /* ─── Treemap view ───────────────────────────────────────────────────────── */
 .treemap-view {
@@ -1222,4 +1396,67 @@ body {
   text-align: center;
   color: #8b949e;
   font-size: 13px;
+}
+.inbox-all-clear {
+  font-size: 16px;
+  color: #3fb950;
+  margin-bottom: 16px;
+}
+.inbox-goto-browse {
+  padding: 8px 16px;
+  background: #21262d;
+  border: 1px solid #30363d;
+  color: #58a6ff;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+}
+.inbox-goto-browse:hover { border-color: #58a6ff; }
+
+/* Keyboard cursor row. */
+.inbox-row.is-cursor .inbox-row-main {
+  background: #1c2128;
+  box-shadow: inset 2px 0 0 #f78166;
+}
+.inbox-row.is-selected .inbox-row-main {
+  background: #1c2c43;
+}
+
+/* "open in Browse →" affordances (rows, group headers, detail actions). */
+.inbox-open-browse {
+  background: none;
+  border: none;
+  color: #58a6ff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  opacity: 0.75;
+}
+.inbox-open-browse:hover { opacity: 1; background: #21262d; }
+.detail-actions .inbox-open-browse { font-size: 12px; opacity: 1; }
+
+/* Keyboard hint footer. */
+.kbd-hints {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding: 6px 16px;
+  background: #161b22;
+  border-top: 1px solid #21262d;
+  color: #6e7681;
+  font-size: 11px;
+}
+.kbd-hints kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 10px;
+  color: #c9d1d9;
 }

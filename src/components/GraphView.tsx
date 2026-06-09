@@ -1,4 +1,4 @@
-import { batch, createSignal, createMemo, Show } from 'solid-js'
+import { createSignal, createMemo, Show } from 'solid-js'
 import type { ScopeStore } from '@core/scope-store'
 import { filterNodes } from '@core/graph'
 import type { LayoutKind } from '@core/layouts'
@@ -23,33 +23,20 @@ export function GraphView(props: GraphViewProps) {
     return filterNodes(g, q)
   })
 
-  // Click a node: if it has children, drill in; else open the detail panel.
-  // Always set focal so the flow view picks up the most recently clicked
-  // node when the user switches to it. A null id comes from a stage click
-  // — clear focus without changing scope or focal.
-  //
-  // Wrap setFocal + drill (or setFocused) in batch so the store -> URL effect
-  // fires ONCE per click. Without batch, setFocal would replaceState first
-  // and drill would pushState second, polluting the prior history entry with
-  // an intermediate (focal=target) state and losing the user's prior focal
-  // on browser-back (URL-3 drill-from-search semantics).
+  // One click idiom (nav-consolidation): single click on ANY node = select
+  // (detail panel) — containers included, so epic bodies are readable from
+  // the graph. Drill (re-scoping) is the explicit, rarer gesture: double
+  // click, breadcrumb, or the detail panel's "scope here". A null id comes
+  // from a stage click — clear the selection.
   const handleNodeClick = (id: string | null): void => {
-    if (id === null) {
-      props.store.setFocused(null)
-      return
+    props.store.setSelected(id)
+  }
+
+  const handleNodeDoubleClick = (id: string): void => {
+    const node = props.store.graph()?.byId.get(id)
+    if (node && node.childCount > 0) {
+      props.store.drill(id, node.title)
     }
-    const g = props.store.graph()
-    if (!g) return
-    const node = g.byId.get(id)
-    if (!node) return
-    batch(() => {
-      props.store.setFocal(id)
-      if (node.childCount > 0) {
-        props.store.drill(id, node.title)
-      } else {
-        props.store.setFocused(id)
-      }
-    })
   }
 
   return (
@@ -84,10 +71,11 @@ export function GraphView(props: GraphViewProps) {
         <SigmaCanvas
           graph={props.store.graph}
           highlighted={highlighted}
-          focused={props.store.focused}
+          focused={props.store.selected}
           bundlingEnabled={bundlingEnabled}
           layout={props.store.layout}
           onFocus={handleNodeClick}
+          onDrill={handleNodeDoubleClick}
           onController={(c) => (controllerRef = c)}
         />
       </Show>

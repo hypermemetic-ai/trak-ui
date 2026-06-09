@@ -1,42 +1,56 @@
 // Pure URL <-> view-state contract for trak-ui.
 //
-// This module is the only place that knows the canonical query-string shape
-// of trak's navigable state. URL-3 wires it into the live ScopeStore; no
-// component imports from here directly.
+// This module is the only place that knows the canonical URL shape of trak's
+// navigable state. scope-store wires it into the live signals; no component
+// imports from here directly.
+//
+// Nav-consolidation (v2) shape — two destinations plus query params:
+//
+//   /inbox                  approval inbox (DEFAULT landing)
+//   /b                      Browse at the workspace root
+//   /b/<facetId>            Browse scoped to a facet
+//   ?lens=graph|board|map   Browse lens (default: outline; replace)
+//   ?sel=<facetId>          selected facet -> detail panel (replace)
+//   ?q=<query>              Browse scoped search (replace)
+//   ?layout=tree|force      graph-lens layout (default: radial; replace)
 //
 // Design notes:
-//  * Defaults are NEVER serialized — a default state round-trips to "".
-//  * Param order is deterministic: scope, view, focal, q, layout. This keeps
-//    pasted links visually stable and lets tests do string equality on URLs.
-//  * Unknown values for `view` / `layout` fall back to defaults rather than
+//  * Defaults are NEVER serialized — the default state round-trips to "/inbox".
+//  * Param order is deterministic: lens, sel, q, layout. This keeps pasted
+//    links visually stable and lets tests do string equality on URLs.
+//  * Unknown values for `lens` / `layout` fall back to defaults rather than
 //    throwing, so a malformed link still renders something sensible.
-//  * `scope` is comma-separated facet ids representing the DRILLED frames
-//    only; the workspace frame (rootId=null) is always implicit. An empty
-//    `scope=` value parses to [].
+//  * Legacy v1 URLs (`/?scope=a,b&view=flow&focal=x`) are migrated by
+//    parseLocation — see migrateLegacy below for the mapping.
 
-import type { ViewKind } from './scope-store'
 import type { LayoutKind } from './layouts'
 
+/** Top-level destination. Everything authed is one of these two. */
+export type Dest = 'inbox' | 'browse'
+
+/** Browse lenses — secondary visualizations of the current scope. */
+export type LensKind = 'outline' | 'graph' | 'board' | 'map'
+
 export interface UrlState {
-  /** Drilled facet ids, deepest last. Workspace is implicit (not encoded). */
-  scope: string[]
-  view: ViewKind
-  focal: string | null
+  dest: Dest
+  /** Browse scope root facet id; null = workspace. Always null for inbox. */
+  facetId: string | null
+  lens: LensKind
+  /** Selected facet id (drives the detail panel). */
+  sel: string | null
+  /** Browse scoped-search query. */
   q: string
   layout: LayoutKind
 }
 
-const DEFAULT_VIEW: ViewKind = 'graph'
+const DEFAULT_LENS: LensKind = 'outline'
 const DEFAULT_LAYOUT: LayoutKind = 'radial'
 
-const VALID_VIEWS: ReadonlySet<ViewKind> = new Set<ViewKind>([
+const VALID_LENSES: ReadonlySet<LensKind> = new Set<LensKind>([
+  'outline',
   'graph',
   'board',
-  'list',
-  'tree',
-  'treemap',
-  'flow',
-  'inbox',
+  'map',
 ])
 
 const VALID_LAYOUTS: ReadonlySet<LayoutKind> = new Set<LayoutKind>([
@@ -45,50 +59,73 @@ const VALID_LAYOUTS: ReadonlySet<LayoutKind> = new Set<LayoutKind>([
   'force',
 ])
 
+/** Legacy `view=` values -> v2 lens. (inbox/flow handled separately.) */
+const LEGACY_VIEW_TO_LENS: Record<string, LensKind> = {
+  graph: 'graph',
+  board: 'board',
+  list: 'outline',
+  tree: 'outline',
+  treemap: 'map',
+  flow: 'outline', // flow became the detail panel's deps tab
+}
+
 export function defaultUrlState(): UrlState {
   return {
-    scope: [],
-    view: DEFAULT_VIEW,
-    focal: null,
+    dest: 'inbox',
+    facetId: null,
+    lens: DEFAULT_LENS,
+    sel: null,
     q: '',
     layout: DEFAULT_LAYOUT,
   }
 }
 
 /**
- * Parse a query string into UrlState. Accepts strings with or without the
- * leading `?`. Missing params fall back to defaults; invalid enum values
- * also fall back rather than throwing.
+ * Parse a pathname + query string into UrlState.
+ *
+ * Accepts search strings with or without the leading `?`. Missing params
+ * fall back to defaults; invalid enum values also fall back rather than
+ * throwing. Unknown pathnames behave like `/` (the default landing) —
+ * unless the query carries legacy v1 params, in which case the old state
+ * is migrated (see migrateLegacy).
  */
-export function parseUrl(searchString: string): UrlState {
+export function parseLocation(pathname: string, searchString: string): UrlState {
   const state = defaultUrlState()
-  if (!searchString) return state
-
-  // URLSearchParams handles both "?a=1" and "a=1".
   const trimmed = searchString.startsWith('?') ? searchString.slice(1) : searchString
-  if (!trimmed) return state
   const params = new URLSearchParams(trimmed)
 
-  const rawScope = params.get('scope')
-  if (rawScope !== null) {
-    state.scope = rawScope
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
+  // Normalize the pathname: strip trailing slash (but keep "/").
+  let path = pathname || '/'
+  if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
+
+  if (path === '/inbox') {
+    state.dest = 'inbox'
+  } else if (path === '/b' || path.startsWith('/b/')) {
+    state.dest = 'browse'
+    if (path.startsWith('/b/')) {
+      const seg = decodeURIComponent(path.slice('/b/'.length))
+      if (seg.length > 0) state.facetId = seg
+    }
+  } else {
+    // "/" (or anything unknown): legacy-v1 redirect shim, else default landing.
+    if (params.has('scope') || params.has('view') || params.has('focal')) {
+      return migrateLegacy(params)
+    }
+    return state // default: /inbox
   }
 
-  const rawView = params.get('view')
-  if (rawView !== null && VALID_VIEWS.has(rawView as ViewKind)) {
-    state.view = rawView as ViewKind
+  const rawLens = params.get('lens')
+  if (rawLens !== null && VALID_LENSES.has(rawLens as LensKind)) {
+    state.lens = rawLens as LensKind
   }
 
-  const rawFocal = params.get('focal')
-  if (rawFocal !== null && rawFocal.length > 0) {
-    state.focal = rawFocal
+  const rawSel = params.get('sel')
+  if (rawSel !== null && rawSel.length > 0) {
+    state.sel = rawSel
   }
 
   const rawQ = params.get('q')
-  if (rawQ !== null) {
+  if (rawQ !== null && state.dest === 'browse') {
     state.q = rawQ
   }
 
@@ -101,46 +138,85 @@ export function parseUrl(searchString: string): UrlState {
 }
 
 /**
- * Serialize UrlState to a query string with deterministic param order.
- * Returns "" if every field is at its default value (canonical empty URL).
- * The returned string includes the leading `?` when non-empty.
+ * Migrate a legacy v1 query (`scope`, `view`, `focal`, `q`, `layout`) to the
+ * v2 state. Mapping:
+ *   view=inbox            -> /inbox
+ *   any other view        -> /b/<last scope id> with the lens mapped
+ *                            (list/tree -> outline, treemap -> map,
+ *                             flow -> outline + sel=focal)
+ *   focal=<id>            -> sel=<id>
+ *   q / layout            -> preserved
+ */
+function migrateLegacy(params: URLSearchParams): UrlState {
+  const state = defaultUrlState()
+  const view = params.get('view') ?? 'graph'
+
+  if (view === 'inbox') {
+    state.dest = 'inbox'
+    return state
+  }
+
+  state.dest = 'browse'
+
+  const rawScope = params.get('scope')
+  if (rawScope) {
+    const ids = rawScope
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+    state.facetId = ids.length > 0 ? ids[ids.length - 1]! : null
+  }
+
+  state.lens = LEGACY_VIEW_TO_LENS[view] ?? DEFAULT_LENS
+
+  const focal = params.get('focal')
+  if (focal && focal.length > 0) state.sel = focal
+
+  const q = params.get('q')
+  if (q !== null) state.q = q
+
+  const layout = params.get('layout')
+  if (layout !== null && VALID_LAYOUTS.has(layout as LayoutKind)) {
+    state.layout = layout as LayoutKind
+  }
+
+  return state
+}
+
+/**
+ * Serialize UrlState to a pathname + query string with deterministic param
+ * order (lens, sel, q, layout). Defaults are omitted; the default state
+ * serializes to "/inbox".
  */
 export function serializeState(state: UrlState): string {
-  // Build pairs in canonical order: scope, view, focal, q, layout.
-  const parts: [string, string][] = []
+  const path =
+    state.dest === 'inbox'
+      ? '/inbox'
+      : state.facetId
+        ? `/b/${encodeURIComponent(state.facetId)}`
+        : '/b'
 
-  if (state.scope.length > 0) {
-    parts.push(['scope', state.scope.join(',')])
+  const parts: [string, string][] = []
+  if (state.dest === 'browse' && state.lens !== DEFAULT_LENS) {
+    parts.push(['lens', state.lens])
   }
-  if (state.view !== DEFAULT_VIEW) {
-    parts.push(['view', state.view])
+  if (state.sel !== null && state.sel.length > 0) {
+    parts.push(['sel', state.sel])
   }
-  if (state.focal !== null && state.focal.length > 0) {
-    parts.push(['focal', state.focal])
-  }
-  if (state.q.length > 0) {
+  if (state.dest === 'browse' && state.q.length > 0) {
     parts.push(['q', state.q])
   }
-  if (state.layout !== DEFAULT_LAYOUT) {
+  if (state.dest === 'browse' && state.layout !== DEFAULT_LAYOUT) {
     parts.push(['layout', state.layout])
   }
 
-  if (parts.length === 0) return ''
+  if (parts.length === 0) return path
 
   // Build the string manually rather than via URLSearchParams.toString() —
-  // URLSearchParams encodes spaces as '+' and commas as '%2C'. The ticket
-  // requires `q=hello%20world` (percent-encoded space) and bare commas in
-  // `scope=a,b`. encodeURIComponent gives us %20 for spaces and we keep
-  // the raw comma separator for scope.
-  const encoded = parts.map(([k, v]) => {
-    if (k === 'scope') {
-      // Encode each segment but keep the comma separator literal.
-      const segs = v.split(',').map((s) => encodeURIComponent(s))
-      return `${k}=${segs.join(',')}`
-    }
-    return `${k}=${encodeURIComponent(v)}`
-  })
-  return '?' + encoded.join('&')
+  // URLSearchParams encodes spaces as '+'; we want %20 (and stable output
+  // for string-equality assertions in tests).
+  const encoded = parts.map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+  return `${path}?${encoded.join('&')}`
 }
 
 export type Transition = 'push' | 'replace' | 'none'
@@ -148,47 +224,48 @@ export type Transition = 'push' | 'replace' | 'none'
 /**
  * Decide which History API method to use for a state transition.
  *
- * Policy (URL-1 epic):
+ * Policy (nav-consolidation):
  *   * Identical -> none
- *   * Scope or view changed (in any combination) -> push (primary navigation)
- *   * Focal / q / layout only -> replace (preference, not navigation)
+ *   * Destination or Browse scope changed -> push (primary navigation)
+ *   * Lens / sel / q / layout only -> replace (preference, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
-  const scopeChanged = !arraysEqual(prev.scope, next.scope)
-  const viewChanged = prev.view !== next.view
-  const focalChanged = prev.focal !== next.focal
+  const destChanged = prev.dest !== next.dest
+  const scopeChanged = prev.facetId !== next.facetId
+  const lensChanged = prev.lens !== next.lens
+  const selChanged = prev.sel !== next.sel
   const qChanged = prev.q !== next.q
   const layoutChanged = prev.layout !== next.layout
 
-  if (!scopeChanged && !viewChanged && !focalChanged && !qChanged && !layoutChanged) {
+  if (
+    !destChanged &&
+    !scopeChanged &&
+    !lensChanged &&
+    !selChanged &&
+    !qChanged &&
+    !layoutChanged
+  ) {
     return 'none'
   }
-  if (scopeChanged || viewChanged) return 'push'
+  if (destChanged || scopeChanged) return 'push'
   return 'replace'
 }
 
 /**
- * Drill-from-search edge case (URL-1 epic): when the user drills while a
- * query is active, the new history entry pushes the new scope WITHOUT the
- * query. Going back restores the prior scope WITH the query.
+ * Drill-from-search edge case (URL-1 epic, carried into v2): when the user
+ * drills while a query is active, the new history entry pushes the new scope
+ * WITHOUT the query. Going back restores the prior scope WITH the query.
  *
- * Returns the next UrlState: scope replaced, q cleared, focal cleared,
- * view + layout preserved.
+ * Returns the next UrlState: scope replaced, q cleared, sel cleared,
+ * lens + layout preserved, dest forced to browse.
  */
-export function applyDrillFromSearch(prev: UrlState, drilledScope: string[]): UrlState {
+export function applyDrillFromSearch(prev: UrlState, facetId: string | null): UrlState {
   return {
-    scope: drilledScope.slice(),
-    view: prev.view,
-    focal: null,
+    dest: 'browse',
+    facetId,
+    lens: prev.lens,
+    sel: null,
     q: '',
     layout: prev.layout,
   }
-}
-
-function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
 }

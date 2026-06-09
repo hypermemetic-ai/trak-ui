@@ -16,6 +16,8 @@ export interface SigmaCanvasProps {
   /** Active layout algorithm. Defaults to 'tree'. */
   layout?: Accessor<LayoutKind>
   onFocus: (id: string | null) => void
+  /** Double-click on a node — the drill (re-scope) gesture. */
+  onDrill?: (id: string) => void
   /** Hand the parent the controller so overlays (fit-to-view, etc.) can drive Sigma. */
   onController?: (controller: SigmaController | null) => void
 }
@@ -39,6 +41,7 @@ export function SigmaCanvas(props: SigmaCanvasProps) {
         mountSigma(containerEl, g, defaultSigmaTheme, {
           onClickNode: (id) => props.onFocus(id),
           onClickStage: () => props.onFocus(null),
+          onDoubleClickNode: (id) => props.onDrill?.(id),
         }),
       )
       lastGraph = g
@@ -58,6 +61,7 @@ export function SigmaCanvas(props: SigmaCanvasProps) {
           mountSigma(containerEl, next, defaultSigmaTheme, {
             onClickNode: (id) => props.onFocus(id),
             onClickStage: () => props.onFocus(null),
+            onDoubleClickNode: (id) => props.onDrill?.(id),
           }),
         )
       }

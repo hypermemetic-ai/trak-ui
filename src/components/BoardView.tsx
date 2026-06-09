@@ -1,6 +1,5 @@
 import { For, createMemo, Show } from 'solid-js'
 import type { ScopeStore } from '@core/scope-store'
-import type { TrakConnection } from '@core/connection'
 import type { GraphNode } from '@core/graph'
 
 // Conventional ordering for known statuses. Statuses present in the data but
@@ -22,7 +21,6 @@ const CONTAINER_STATUSES: ReadonlySet<string> = new Set(['active', 'epic'])
 
 export interface BoardViewProps {
   store: ScopeStore
-  conn: TrakConnection
 }
 
 export function BoardView(props: BoardViewProps) {
@@ -55,11 +53,13 @@ export function BoardView(props: BoardViewProps) {
     return [...ordered, ...extras]
   })
 
+  // One click idiom: click = select (detail panel), double-click = drill.
   const onCardClick = (node: GraphNode): void => {
-    // Set focal so the flow view picks up this node when switched to.
-    props.store.setFocal(node.id)
+    props.store.setSelected(node.id)
+  }
+
+  const onCardDoubleClick = (node: GraphNode): void => {
     if (node.childCount > 0) props.store.drill(node.id, node.title)
-    else props.store.setFocused(node.id)
   }
 
   return (
@@ -81,6 +81,7 @@ export function BoardView(props: BoardViewProps) {
                         : ''
                     }`}
                     onClick={() => onCardClick(node)}
+                    onDblClick={() => onCardDoubleClick(node)}
                   >
                     <div class="card-title">{node.title}</div>
                     <div class="card-meta">
