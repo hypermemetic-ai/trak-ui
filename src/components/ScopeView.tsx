@@ -73,6 +73,7 @@ export function ScopeView(props: ScopeViewProps) {
             facetId={id()}
             conn={props.conn}
             onClose={() => s.setFocused(null)}
+            onNavigate={s.setFocused}
           />
         )}
       </Show>

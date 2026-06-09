@@ -1,11 +1,14 @@
 import { createSignal, createEffect, Show, onCleanup } from 'solid-js'
 import type { TrakConnection } from '@core/connection'
 import type { Facet, TrakEvent } from '../lib/trak/refs/types'
+import { MarkdownBody } from './MarkdownBody'
 
 export interface DetailPanelProps {
   facetId: string
   conn: TrakConnection
   onClose: () => void
+  /** Navigate to another facet (UUID links inside the body). */
+  onNavigate?: (facetId: string) => void
 }
 
 export function DetailPanel(props: DetailPanelProps) {
@@ -64,7 +67,11 @@ export function DetailPanel(props: DetailPanelProps) {
             <Show when={d().parentId}>
               <p class="meta">parent: {d().parentId}</p>
             </Show>
-            <pre class="body">{d().body ?? '(no body)'}</pre>
+            <Show when={d().body} fallback={<p class="meta">(no body)</p>}>
+              {(body) => (
+                <MarkdownBody source={body()} onNavigate={props.onNavigate} />
+              )}
+            </Show>
           </>
         )}
       </Show>
