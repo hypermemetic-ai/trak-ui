@@ -20,7 +20,7 @@ import { mkdirSync } from 'node:fs'
 const SHOTS = 'tests/screenshots'
 mkdirSync(SHOTS, { recursive: true })
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that

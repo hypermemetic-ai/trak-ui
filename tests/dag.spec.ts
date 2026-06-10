@@ -8,9 +8,12 @@
 //   3. expand a child within it → grandchildren join too (recursive)
 //   4. collapse the outer parent → the whole subtree folds back into it
 //   5. cross-parent depends_on edge (PARITY's CRED-SINK → USERS-TENANTS' UT-4)
-//   6. click a node body → side panel with markdown
-//   7. smoke lifecycle: note + machine-request + archive through the REAL UI
-//   8. deep link (?sel + ?open) restores the exact working set
+//   6. click a node body → its DOSSIER (TE-8); ?sel deep link → side panel
+//   7. smoke lifecycle: note + machine-request (dossier) + archive (panel)
+//      through the REAL UI
+//   8. deep link (/dag?sel + ?open) restores the exact working set
+//
+// The canvas lives at /dag since TE-8 made the dossier the default at "/".
 //
 // Assumes vite on :3300 (playwright.config.ts) and trak live on :44107.
 
@@ -22,7 +25,7 @@ mkdirSync(SHOTS, { recursive: true })
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that
@@ -256,30 +259,40 @@ test('flow 5: depends_on edge renders across dissolved parents (CRED-SINK → UT
   await page.screenshot({ path: `${SHOTS}/dag-flow5-cross-box-edge.png` })
 })
 
-// ─── flow 6: node click → panel ─────────────────────────────────────────────
+// ─── flow 6: node click → dossier (TE-8 cross-link) ─────────────────────────
 
-test('flow 6: clicking a node body opens the side panel with markdown + ancestry', async ({
+test('flow 6: clicking a node body opens its dossier; back returns to the canvas', async ({
   page,
 }) => {
   await boot(page)
   const te = await idByTitle(page, 'TRAK-EXEC')
   await card(page, te).click()
 
+  // The dossier IS the document page now: breadcrumbs, title, body markdown.
+  const doc = page.locator('.dossier-doc')
+  await expect(doc).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe(`/f/${te}`)
+  await expect(doc.locator('.dossier-title')).toContainText('TRAK-EXEC')
+  await expect(doc.locator('.markdown-body').first()).toBeVisible()
+  await expect(doc.locator('.dossier-crumbs')).toContainText('Workload')
+  // TE-5 affordances live in the header chip row.
+  await expect(doc.locator('.dossier-machine-toggle')).toBeVisible()
+  await expect(doc.locator('.dossier-urgent-toggle')).toBeVisible()
+  await page.screenshot({ path: `${SHOTS}/dag-flow6-dossier.png` })
+
+  // The descent was a history push — back returns to the canvas.
+  await page.goBack()
+  expect(new URL(page.url()).pathname).toBe('/dag')
+  await expect(card(page, te)).toBeVisible()
+
+  // The ?sel side panel remains the canvas's deep-linkable detail surface.
+  await page.goto(`/dag?sel=${te}`)
+  await page.waitForSelector('.dag-node', { timeout: 30000 })
   const panel = page.locator('.dag-panel')
   await expect(panel).toBeVisible()
   await expect(panel.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
   await expect(panel.locator('.markdown-body').first()).toBeVisible()
   await expect(panel.locator('.dag-panel-crumb')).toContainText('Workload')
-  await expect(panel.locator('.dag-machine-row')).toContainText(
-    'requested for machine implementation',
-  )
-  // Selection is deep-linkable (?sel=) and the panel is sticky across
-  // selections — select another node, panel follows without closing.
-  expect(new URL(page.url()).searchParams.get('sel')).toBe(te)
-  const z2h = await idByTitle(page, 'ZERO-TO-100')
-  await card(page, z2h).click()
-  await expect(panel.locator('.dag-panel-title')).toContainText('ZERO-TO-100')
-  expect(new URL(page.url()).searchParams.get('sel')).toBe(z2h)
   await page.screenshot({ path: `${SHOTS}/dag-flow6-panel.png` })
 })
 
@@ -330,15 +343,15 @@ test('flow 7: smoke facet — note + machine-request + archive via the UI', asyn
     await page.locator('.dag-refresh').click()
     await expect(card(page, smokeId!)).toBeVisible({ timeout: 20000 })
 
-    // Open the panel.
+    // Clicking the card opens its DOSSIER (TE-8 — the primary document page).
     await card(page, smokeId!).click()
-    const panel = page.locator('.dag-panel')
-    await expect(panel.locator('.dag-panel-title')).toContainText('DAG-UI-SMOKE')
+    const doc = page.locator('.dossier-doc')
+    await expect(doc.locator('.dossier-title')).toContainText('DAG-UI-SMOKE')
 
-    // 7a — add a note through the discuss-backed notes section.
-    await panel.locator('.dag-note-compose textarea').fill('smoke note from the dag UI')
-    await panel.getByRole('button', { name: 'add note' }).click()
-    await expect(panel.locator('.dag-note')).toHaveCount(1, { timeout: 10000 })
+    // 7a — add a note through the dossier's discuss-backed notes thread.
+    await doc.locator('.dag-note-compose textarea').fill('smoke note from the dag UI')
+    await doc.getByRole('button', { name: 'add note' }).click()
+    await expect(doc.locator('.dag-note')).toHaveCount(1, { timeout: 10000 })
     // Verify over RPC.
     let total = -1
     for await (const ev of t.discuss.list(smokeId!, null, null)) {
@@ -346,11 +359,10 @@ test('flow 7: smoke facet — note + machine-request + archive via the UI', asyn
     }
     expect(total).toBe(1)
     console.log('[smoke] note verified over RPC')
-    // The node now shows a note-count badge.
-    await expect(card(page, smokeId!).locator('.dag-notes')).toContainText('1')
 
-    // 7b — machine-request ON via the panel switch.
-    await panel.locator('.dag-machine-row input').check()
+    // 7b — machine-request ON via the dossier header chip (TE-5 affordance).
+    await doc.locator('.dossier-machine-toggle').click()
+    await expect(doc.locator('.dossier-machine-toggle')).toHaveClass(/\bon\b/)
     await expect
       .poll(async () => {
         for await (const ev of t.facet.get(smokeId!)) {
@@ -360,11 +372,23 @@ test('flow 7: smoke facet — note + machine-request + archive via the UI', asyn
         return null
       })
       .toBe(true)
-    // Badge appears on the node.
-    await expect(card(page, smokeId!).locator('.dag-machine.on')).toBeVisible()
     await page.screenshot({ path: `${SHOTS}/dag-flow7-smoke-machine-on.png` })
 
-    // 7c — machine-request OFF again.
+    // "view on canvas" jumps to the DAG focused (selected) on the node —
+    // the ⚙ badge shows on the card, the note-count badge carries the note,
+    // and the ?sel side panel is open on it.
+    await doc.locator('.dossier-open-canvas').click()
+    expect(new URL(page.url()).pathname).toBe('/dag')
+    expect(new URL(page.url()).searchParams.get('sel')).toBe(smokeId)
+    await expect(card(page, smokeId!)).toBeVisible({ timeout: 15000 })
+    await expect(card(page, smokeId!)).toHaveClass(/selected/)
+    await expect(card(page, smokeId!).locator('.dag-machine.on')).toBeVisible()
+    await expect(card(page, smokeId!).locator('.dag-notes')).toContainText('1')
+    const panel = page.locator('.dag-panel')
+    await expect(panel.locator('.dag-panel-title')).toContainText('DAG-UI-SMOKE')
+
+    // 7c — machine-request OFF again, via the panel switch (both surfaces
+    // drive the same write path).
     await panel.locator('.dag-machine-row input').uncheck()
     await expect
       .poll(async () => {
@@ -418,7 +442,7 @@ test('flow 8: ?sel + ?open deep link reproduces the exact working set', async ({
   const umb = await idByTitle(page, 'UMB')
   const te = await idByTitle(page, 'TRAK-EXEC')
 
-  await page.goto(`/?sel=${te}&open=${z2h},${umb}`)
+  await page.goto(`/dag?sel=${te}&open=${z2h},${umb}`)
   await page.waitForSelector('.dag-node', { timeout: 30000 })
 
   // Expansion state restored — both parents re-dissolve exactly.
@@ -432,10 +456,11 @@ test('flow 8: ?sel + ?open deep link reproduces the exact working set', async ({
   await expect(card(page, te)).toHaveClass(/selected/)
   await page.screenshot({ path: `${SHOTS}/dag-flow8-deep-link.png` })
 
-  // Legacy routes redirect home with best-effort sel mapping.
+  // Legacy routes redirect to the canvas (their old home was "/", which is
+  // the dossier now) with best-effort sel mapping.
   await page.goto(`/b/${te}`)
   await page.waitForSelector('.dag-node', { timeout: 30000 })
-  expect(new URL(page.url()).pathname).toBe('/')
+  expect(new URL(page.url()).pathname).toBe('/dag')
   expect(new URL(page.url()).searchParams.get('sel')).toBe(te)
   await expect(page.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
 

@@ -31,7 +31,7 @@ async function boot(page: Page): Promise<void> {
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that
   // logs in. (The old legacy-pinning abort would now break login entirely.)
-  await page.goto('/')
+  await page.goto('/dag')
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {
     await username.fill('ben')

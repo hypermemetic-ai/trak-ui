@@ -30,7 +30,7 @@ async function ensureLoggedIn(page: Page): Promise<void> {
   await page.waitForSelector('.dag-node', { timeout: 30000 })
 }
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   await page.goto(path)
   await ensureLoggedIn(page)
   await page.waitForTimeout(400) // first measure pass
@@ -361,7 +361,7 @@ test('flow 6: expanding PARITY at 0.5× moves pre-existing cards 0px', async ({ 
 test('flow 7: inbox shows no zoom chrome; the DAG keeps its factor across the switch', async ({
   page,
 }) => {
-  await boot(page, '/?z=0.5')
+  await boot(page, '/dag?z=0.5')
   await expect(page.locator('.dag-zoom-ctrl')).toBeVisible()
   expect(await storeZoom(page)).toBe(0.5)
 

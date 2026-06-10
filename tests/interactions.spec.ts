@@ -30,7 +30,7 @@ async function ensureLoggedIn(page: Page): Promise<void> {
   await page.waitForSelector('.dag-node', { timeout: 30000 })
 }
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that
@@ -220,7 +220,7 @@ test('flow c: deep-linking a leaf with nothing expanded auto-reveals its ancesto
 
   // Cold navigation: selection only, NO ?open. (boot() — the fresh load may
   // re-validate the session and show the login form again.)
-  await boot(page, `/?sel=${leaf}`)
+  await boot(page, `/dag?sel=${leaf}`)
 
   // The chain revealed: leaf on canvas + selected, both ancestors open.
   await expect(card(page, leaf!)).toBeVisible({ timeout: 15000 })

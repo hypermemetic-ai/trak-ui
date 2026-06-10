@@ -24,7 +24,7 @@ const NOTE_TEXT = 'session-fix smoke note — must post after banner re-login'
 
 // ─── helpers (same conventions as dag.spec.ts) ──────────────────────────────
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that

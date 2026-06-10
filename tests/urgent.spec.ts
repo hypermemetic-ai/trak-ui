@@ -18,7 +18,7 @@ mkdirSync(SHOTS, { recursive: true })
 
 // ─── helpers (same conventions as inbox.spec.ts) ────────────────────────────
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   await page.goto(path)
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {

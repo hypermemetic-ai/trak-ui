@@ -18,7 +18,7 @@ mkdirSync(SHOTS, { recursive: true })
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
-async function boot(page: Page, path = '/'): Promise<void> {
+async function boot(page: Page, path = '/dag'): Promise<void> {
   // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
   // idp's RS256 tokens — legacy identity.login still mints HS256 but every
   // authed call rejects it, so the form's idp-first path is the one that
@@ -143,10 +143,10 @@ test('inbox: pending groups with counts, inline markdown body, open-in-DAG round
   ).toBeVisible()
   await page.screenshot({ path: `${SHOTS}/inbox-row-body.png` })
 
-  // "open in DAG →" lands on / with ?sel=<id>; the ancestor auto-reveal
+  // "open in DAG →" lands on /dag with ?sel=<id>; the ancestor auto-reveal
   // expands the containment chain so the node is visible and selected.
   await row(page, target!.id).locator('.inbox-open-dag').click()
-  expect(new URL(page.url()).pathname).toBe('/')
+  expect(new URL(page.url()).pathname).toBe('/dag')
   expect(new URL(page.url()).searchParams.get('sel')).toBe(target!.id)
   await expect(card(page, target!.id)).toBeVisible({ timeout: 15000 })
   await expect(card(page, target!.id)).toHaveClass(/selected/)
