@@ -6,7 +6,7 @@
 //   3. PARITY + USERS-TENANTS expanded — cross-box blocking edges route
 //      around boxes, red-dashed, arrowheads on
 //   4. deep nesting (TRAK-EXEC → SYMBIOTE) — recursive boxes size correctly
-//   5. zero-dep-edge container (MACROS-DX) uses the pure-grid fallback
+//   5. zero-dep-edge container (MACROS-DX) floats via the skyline pack
 //
 // Assumes vite on :3300 and trak live on :44107 (playwright.config.ts).
 
@@ -272,9 +272,9 @@ test('flow 4: TRAK-EXEC → SYMBIOTE — recursive boxes size bottom-up', async 
   await page.screenshot({ path: `${SHOTS}/layout-flow4-deep-nesting.png`, fullPage: true })
 })
 
-// ─── flow 5: pure-grid fallback ─────────────────────────────────────────────
+// ─── flow 5: floating pack fallback ─────────────────────────────────────────
 
-test('flow 5: MACROS-DX (zero internal dep edges) uses the grid fallback', async ({ page }) => {
+test('flow 5: MACROS-DX (zero internal dep edges) floats via the pack fallback', async ({ page }) => {
   await boot(page)
   const arb = await idByTitle(page, 'ARB-CHILD')
   await expand(page, arb)
@@ -306,7 +306,7 @@ test('flow 5: MACROS-DX (zero internal dep edges) uses the grid fallback', async
 
   expect(facts.kidCount).toBeGreaterThanOrEqual(4)
   expect(facts.internal).toBe(0) // precondition: truly a zero-dep container
-  expect(facts.routed).toBe(0) // grid fallback — no dagre routes inside
+  expect(facts.routed).toBe(0) // float pack — no dagre routes inside
   expect(facts.rows).toBeGreaterThan(1) // wrapped, not one endless row
   // Even with boxes open, this flow stays inside the viewport width.
   const scroll = await page.evaluate(() => {

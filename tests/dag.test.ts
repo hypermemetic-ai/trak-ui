@@ -22,7 +22,7 @@ import {
 } from '../src/core/dag'
 import {
   computeLayout,
-  gridLayout,
+  packLayout,
   estimateCardSize,
   BOX_PAD,
   type Size,
@@ -248,8 +248,8 @@ describe('layout: dagre rank assignment', () => {
   })
 })
 
-describe('layout: pure-grid fallback', () => {
-  test('zero internal dep edges => flow grid, not one endless row', () => {
+describe('layout: floating pack fallback', () => {
+  test('zero internal dep edges => floating pack, not one endless row', () => {
     const many = [node({ id: ROOT, title: 'Workload' })]
     for (let i = 0; i < 20; i++) many.push(node({ id: `n${i}`, parentId: ROOT }))
     const idx = buildIndex(many, ROOT)
@@ -283,12 +283,12 @@ describe('layout: pure-grid fallback', () => {
     expect(p2.y).toBeGreaterThan(p1.y + p1.h)
   })
 
-  test('gridLayout wraps row-major and reports the enclosing size', () => {
+  test('packLayout wraps, never overlaps, and reports the enclosing size', () => {
     const items = Array.from({ length: 9 }, (_, i) => ({
       id: `g${i}`,
       size: { w: 100, h: 30 },
     }))
-    const { pos, size } = gridLayout(items, 10)
+    const { pos, size } = packLayout(items, 10)
     expect(pos.size).toBe(9)
     const rows = new Set([...pos.values()].map((r) => r.y))
     expect(rows.size).toBeGreaterThan(1)
@@ -301,10 +301,30 @@ describe('layout: pure-grid fallback', () => {
     for (let i = 0; i < all.length; i++)
       for (let j = i + 1; j < all.length; j++) expect(rectsOverlap(all[i]!, all[j]!)).toBe(false)
   })
+
+  test('cards float into the pocket beside a tall box (no fixed rows)', () => {
+    const items = [
+      { id: 'tall', size: { w: 220, h: 320 } },
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `c${i}`, size: { w: 150, h: 35 } })),
+    ]
+    const { pos, size } = packLayout(items, 10, 600)
+    const tall = pos.get('tall')!
+    expect(tall.x).toBe(0)
+    expect(tall.y).toBe(0)
+    // At least one card floats BESIDE the tall box, not in a band below it.
+    const beside = [...pos.entries()].filter(
+      ([id, r]) => id !== 'tall' && r.y < tall.h && r.x >= tall.w,
+    )
+    expect(beside.length).toBeGreaterThan(0)
+    expect(size.w).toBeLessThanOrEqual(600)
+    const all = [...pos.values()]
+    for (let i = 0; i < all.length; i++)
+      for (let j = i + 1; j < all.length; j++) expect(rectsOverlap(all[i]!, all[j]!)).toBe(false)
+  })
 })
 
-describe('layout: viewport budget + hybrid stacking', () => {
-  test('grids wrap inside maxWidth so nodes stay on screen', () => {
+describe('layout: viewport budget + floating loose nodes', () => {
+  test('packs wrap inside maxWidth so nodes stay on screen', () => {
     const many = [node({ id: ROOT, title: 'Workload' })]
     for (let i = 0; i < 12; i++) many.push(node({ id: `n${i}`, parentId: ROOT }))
     const idx = buildIndex(many, ROOT)
@@ -315,7 +335,7 @@ describe('layout: viewport budget + hybrid stacking', () => {
     }
   })
 
-  test('unconnected children wrap into a grid below the dagre graph', () => {
+  test('unconnected children float around the dagre graph', () => {
     // x -> y connected; 10 loose siblings must NOT form an endless rank row.
     const many = [
       node({ id: ROOT, title: 'Workload' }),
@@ -326,10 +346,15 @@ describe('layout: viewport budget + hybrid stacking', () => {
     const idx = buildIndex(many, ROOT)
     const lay = computeLayout(idx, new Set(), false, [dep('y', 'x')], SIZES, 900)
     expect(lay.rootSize.w).toBeLessThanOrEqual(900)
-    // Every loose card sits below the ranked pair.
-    const yBottom = lay.nodes.get('y')!.abs.y + lay.nodes.get('y')!.abs.h
-    for (let i = 0; i < 10; i++) {
-      expect(lay.nodes.get(`loose${i}`)!.abs.y).toBeGreaterThanOrEqual(yBottom)
+    // The graph block keeps the origin; loose cards float into the pocket
+    // BESIDE it (at least one shares vertical space with the ranked pair)
+    // and never overlap it.
+    const graphNodes = [lay.nodes.get('x')!.abs, lay.nodes.get('y')!.abs]
+    const graphBottom = Math.max(...graphNodes.map((r) => r.y + r.h))
+    const looseRects = Array.from({ length: 10 }, (_, i) => lay.nodes.get(`loose${i}`)!.abs)
+    expect(looseRects.some((r) => r.y < graphBottom)).toBe(true)
+    for (const r of looseRects) {
+      for (const g of graphNodes) expect(rectsOverlap(r, g)).toBe(false)
     }
     // The ranked pair still has its dagre route.
     expect(lay.routes.has('x->y')).toBe(true)

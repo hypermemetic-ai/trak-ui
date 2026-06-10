@@ -3,8 +3,10 @@
 // Every container — the root canvas and each expanded box — lays out its
 // direct children independently with dagre (rankdir TB, the mermaid TD
 // look): dependencies sit above their dependents, edges flow downward.
-// Containers with ZERO internal dep edges fall back to a pure flow-wrap
-// grid so 20 unconnected children don't become one endless rank row.
+// Children with no dep edges are not locked to a grid: they FLOAT — a
+// skyline packer drops each one into the lowest free pocket (beside tall
+// boxes, beside the ranked graph), so space fills organically instead of
+// in fixed rows.
 //
 // Sizing is recursive bottom-up: the deepest open boxes are laid out first
 // and their resulting dimensions (+ header / padding) become their node
@@ -59,8 +61,8 @@ export const BOX_PAD = 14
 export const GRID_GAP = 14
 export const RANK_SEP = 44
 export const NODE_SEP = 18
-/** Grid fallback aims for a row-dominant aspect (cards are wide and short). */
-const GRID_ASPECT = 5
+/** The float packer aims for a row-dominant aspect (cards are wide and short). */
+const PACK_ASPECT = 5
 /** Box header chrome: 8px top/bottom padding + 1px border-bottom. */
 const HEADER_VPAD = 17
 /** Header width beyond the card: 10px side paddings + 8px gap + 22px close + borders. */
@@ -94,41 +96,115 @@ interface ContainerResult {
   size: Size
 }
 
-/** Flow-wrap grid for containers with no internal dependency edges. The
- *  row width never exceeds `avail` (the viewport keeps nodes on screen)
- *  except when a single child is wider than it. */
-export function gridLayout(
+/** Skyline segment: the heightfield over [x, x+w) sits at `y`. */
+interface SkySeg {
+  x: number
+  w: number
+  y: number
+}
+
+/**
+ * Floating skyline packer for children with no internal dependency edges.
+ * Nodes are not locked to grid rows — each one floats into the lowest free
+ * pocket (ties go left), so cards nestle beside tall boxes and beside the
+ * ranked graph instead of forming fixed bands. Taller items place first
+ * (stable order otherwise) for tight, deterministic packing.
+ *
+ * `seed` (optional) pre-occupies a block at (0,0) — the container's dagre
+ * graph — so loose nodes float around it. The width never exceeds `avail`
+ * (the viewport keeps nodes on screen) unless a single child or the seed
+ * is wider.
+ */
+export function packLayout(
   items: readonly Item[],
   gap: number = GRID_GAP,
   avail: number = Infinity,
+  seed?: Size,
 ): ContainerResult {
   const pos = new Map<string, Rect>()
-  if (items.length === 0) return { pos, routes: new Map(), size: { w: 0, h: 0 } }
+  if (items.length === 0) {
+    return { pos, routes: new Map(), size: { w: seed?.w ?? 0, h: seed?.h ?? 0 } }
+  }
 
-  let maxW = 0
-  let area = 0
+  let maxW = seed?.w ?? 0
+  let area = seed ? (seed.w + gap) * (seed.h + gap) : 0
   for (const it of items) {
     maxW = Math.max(maxW, it.size.w)
     area += (it.size.w + gap) * (it.size.h + gap)
   }
-  const target = Math.max(maxW, Math.min(Math.ceil(Math.sqrt(area * GRID_ASPECT)), avail))
+  const target = Math.max(maxW, Math.min(Math.ceil(Math.sqrt(area * PACK_ASPECT)), avail))
 
-  let x = 0
-  let y = 0
-  let rowH = 0
-  let width = 0
-  for (const it of items) {
-    if (x > 0 && x + it.size.w > target) {
-      x = 0
-      y += rowH + gap
-      rowH = 0
+  // Heightfield over [0, target), pre-seeded with the dagre graph block.
+  let sky: SkySeg[] =
+    seed && seed.w > 0 && seed.h > 0
+      ? seed.w + gap < target
+        ? [
+            { x: 0, w: seed.w + gap, y: seed.h + gap },
+            { x: seed.w + gap, w: target - seed.w - gap, y: 0 },
+          ]
+        : [{ x: 0, w: target, y: seed.h + gap }]
+      : [{ x: 0, w: target, y: 0 }]
+
+  const heightOver = (x: number, w: number): number => {
+    let y = 0
+    for (const s of sky) {
+      if (s.x + s.w <= x || s.x >= x + w) continue
+      y = Math.max(y, s.y)
     }
-    pos.set(it.id, { x, y, w: it.size.w, h: it.size.h })
-    rowH = Math.max(rowH, it.size.h)
-    width = Math.max(width, x + it.size.w)
-    x += it.size.w + gap
+    return y
   }
-  return { pos, routes: new Map(), size: { w: width, h: y + rowH } }
+
+  const occupy = (x: number, w: number, y: number): void => {
+    const next: SkySeg[] = []
+    for (const s of sky) {
+      if (s.x + s.w <= x || s.x >= x + w) {
+        next.push(s)
+        continue
+      }
+      if (s.x < x) next.push({ x: s.x, w: x - s.x, y: s.y })
+      if (s.x + s.w > x + w) next.push({ x: x + w, w: s.x + s.w - (x + w), y: s.y })
+    }
+    next.push({ x, w, y })
+    next.sort((a, b) => a.x - b.x)
+    // Merge equal-height neighbors to keep the field small.
+    sky = next.reduce<SkySeg[]>((acc, s) => {
+      const last = acc[acc.length - 1]
+      if (last && Math.abs(last.y - s.y) < 0.01 && Math.abs(last.x + last.w - s.x) < 0.01) {
+        last.w += s.w
+      } else {
+        acc.push({ ...s })
+      }
+      return acc
+    }, [])
+  }
+
+  // Taller first, stable within equal heights (cards keep their tree order).
+  const order = items
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => b.it.size.h - a.it.size.h || a.i - b.i)
+
+  let width = seed?.w ?? 0
+  let height = seed?.h ?? 0
+  for (const { it } of order) {
+    // Candidate x positions: skyline segment starts (bottom-left rule).
+    let best: { x: number; y: number } | null = null
+    for (const s of sky) {
+      const x = s.x
+      if (x + it.size.w > target + 0.01) continue
+      const y = heightOver(x, it.size.w)
+      if (!best || y < best.y - 0.01 || (Math.abs(y - best.y) < 0.01 && x < best.x)) {
+        best = { x, y }
+      }
+    }
+    // Wider than the budget (single huge child): drop below everything.
+    const x = best ? best.x : 0
+    const y = best ? best.y : height + (height > 0 ? gap : 0)
+    pos.set(it.id, { x, y, w: it.size.w, h: it.size.h })
+    occupy(x, it.size.w + gap, y + it.size.h + gap)
+    width = Math.max(width, x + it.size.w)
+    height = Math.max(height, y + it.size.h)
+  }
+  return { pos, routes: new Map(), size: { w: width, h: height } }
 }
 
 /** Dagre layered layout for containers with internal dependency edges.
@@ -196,19 +272,6 @@ export function dagreLayout(
   return { pos, routes, size: { w: maxX - minX, h: maxY - minY } }
 }
 
-/** Stack two container results vertically (dagre graph above, loose grid
- *  below) — used when a container mixes dep-edged and unconnected children. */
-function stackResults(top: ContainerResult, bottom: ContainerResult, gap: number): ContainerResult {
-  const pos = new Map(top.pos)
-  const dy = top.size.h + gap
-  for (const [id, r] of bottom.pos) pos.set(id, { ...r, y: r.y + dy })
-  return {
-    pos,
-    routes: top.routes,
-    size: { w: Math.max(top.size.w, bottom.size.w), h: dy + bottom.size.h },
-  }
-}
-
 // ─── The full recursive layout ──────────────────────────────────────────────
 
 export function computeLayout(
@@ -217,9 +280,9 @@ export function computeLayout(
   showArchived: boolean,
   edges: readonly DagEdge[],
   sizes: SizeMap,
-  /** Viewport content width — grids wrap inside it so nodes stay on screen.
-   *  (Ranked dagre graphs keep their natural width; only genuinely wide
-   *  dependency graphs ever scroll.) */
+  /** Viewport content width — floated packs wrap inside it so nodes stay
+   *  on screen. (Ranked dagre graphs keep their natural width; only
+   *  genuinely wide dependency graphs ever scroll.) */
   maxWidth: number = Infinity,
 ): DagLayout {
   const nodes = new Map<string, PlacedNode>()
@@ -270,25 +333,24 @@ export function computeLayout(
     const idSet = new Set(kids.map((k) => k.id))
     const local = deps.filter((d) => idSet.has(d.up) && idSet.has(d.down))
 
-    // Dep-edged children get dagre ranks; the unconnected rest wrap into a
-    // grid BELOW the graph (instead of one endless rank-0 row stretching
-    // past the screen edge). No edges at all => pure grid.
+    // Dep-edged children get dagre ranks; the unconnected rest FLOAT around
+    // the graph block via the skyline packer (instead of an endless rank-0
+    // row or a fixed band). No edges at all => everything floats.
     let result: ContainerResult
     if (local.length === 0) {
-      result = gridLayout(items, GRID_GAP, innerAvail)
+      result = packLayout(items, GRID_GAP, innerAvail)
     } else {
       const inGraph = new Set(local.flatMap((d) => [d.up, d.down]))
       const connected = items.filter((i) => inGraph.has(i.id))
       const loose = items.filter((i) => !inGraph.has(i.id))
       const graph = dagreLayout(connected, local)
-      result =
-        loose.length === 0
-          ? graph
-          : stackResults(
-              graph,
-              gridLayout(loose, GRID_GAP, Math.max(innerAvail, graph.size.w)),
-              RANK_SEP,
-            )
+      if (loose.length === 0) {
+        result = graph
+      } else {
+        const packed = packLayout(loose, GRID_GAP, innerAvail, graph.size)
+        for (const [id, r] of graph.pos) packed.pos.set(id, r)
+        result = { pos: packed.pos, routes: graph.routes, size: packed.size }
+      }
     }
 
     for (const [id, r] of result.pos) {

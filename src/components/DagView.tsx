@@ -2,8 +2,8 @@
 //
 // Layout: layered, mermaid-style. Every container (the root canvas and each
 // expanded box) lays out its direct children with dagre (core/layout.ts,
-// rankdir TB); containers with no internal dep edges fall back to a flow
-// grid. Children are absolutely positioned from the layout result; a
+// rankdir TB); children without dep edges FLOAT — a skyline packer drops
+// them into the lowest free pocket around boxes and ranked graphs. Children are absolutely positioned from the layout result; a
 // collapsed facet is a card, an expanded facet becomes a bounded box whose
 // header is the facet's own card — recursively, to any depth.
 //
@@ -113,7 +113,12 @@ function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<Plac
   }
 
   const measureKey = props.inHeader ? `hdr:${props.id}` : `card:${props.id}`
-  onCleanup(() => unregisterMeasure(measureKey))
+  onCleanup(() => {
+    unregisterMeasure(measureKey)
+    // A hovered card that unmounts (collapse/expand swap) never fires
+    // mouseleave — clear the hover so the canvas doesn't stay dimmed.
+    if (untrack(() => store.hoverNode()) === props.id) store.setHoverNode(null)
+  })
 
   return (
     <div
@@ -409,6 +414,10 @@ export function DagView(props: { store: WorkloadStore }) {
   let settleTimer: ReturnType<typeof setTimeout> | undefined
 
   const toggle = (id: string): void => {
+    // The reflow moves cards out from under the cursor and recreates edge
+    // elements — pending hover state would stick (mouseleave never fires).
+    props.store.setHoverNode(null)
+    props.store.setHoverEdge(null)
     withFlip(canvasEl, () => {
       props.store.toggleOpen(id)
       // New cards/headers exist in the DOM now; measure them synchronously so
