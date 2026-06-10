@@ -22,11 +22,13 @@ import {
   errorFromTrakEvent,
 } from './core/session'
 import { createWorkloadStore } from './core/workload-store'
+import { createInboxStore } from './core/inbox-store'
 import type { UserInfo } from './core/types'
 import type { TrakEvent } from './lib/trak/refs/types'
 import { LoginForm } from './components/LoginForm'
 import { DagView } from './components/DagView'
 import { DagPanel } from './components/DagPanel'
+import { InboxView } from './components/InboxView'
 
 // Same-origin WebSocket via the vite proxy — see vite.config.ts. This puts
 // the WS on the page's origin so the access_token cookie flows on upgrade.
@@ -252,7 +254,7 @@ export function App() {
   })
 
   // Recreate the store whenever the connection changes (login / logout /
-  // reconnect). Exposed as window.__trakStore (+ conn/session) for
+  // reconnect). Exposed as window.__trakStore (+ conn/session/inbox) for
   // Playwright, so tests can drive selection/expansion/session directly.
   const store = createMemo(() => {
     const c = conn()
@@ -264,6 +266,28 @@ export function App() {
       w.__trakSession = session
     }
     return s
+  })
+
+  // The approval inbox hangs off the SAME connection + session store the
+  // DAG uses (no duplicate sockets, approves route through the shared
+  // session interceptor). Approves feed facet_updated back into the DAG
+  // store so a node flips pending -> ready in place; grouping splits one
+  // level below the Workload root (epic-level groups).
+  const inbox = createMemo(() => {
+    const c = conn()
+    const s = store()
+    const i =
+      c && s
+        ? createInboxStore(c, session, {
+            onFacetUpdated: s.applyFacet,
+            splitRootId: s.rootId,
+            titleOf: (fid) => s.node(fid)?.title,
+          })
+        : null
+    if (typeof window !== 'undefined') {
+      ;(window as unknown as Record<string, unknown>).__trakInbox = i
+    }
+    return i
   })
 
   const handleLogout = () => {
@@ -310,6 +334,29 @@ export function App() {
         </Show>
         <header class="app-header">
           <span class="brand">trak · workload</span>
+          {/* Two destinations: the execution DAG and the approval inbox.
+              The badge is the live pending count (loads right after login,
+              before the inbox is ever opened). */}
+          <nav class="app-nav">
+            <button
+              type="button"
+              class={`app-nav-link ${store()!.view() === 'dag' ? 'active' : ''}`}
+              onClick={() => store()!.setView('dag')}
+            >
+              DAG
+            </button>
+            <button
+              type="button"
+              class={`app-nav-link ${store()!.view() === 'inbox' ? 'active' : ''}`}
+              onClick={() => store()!.setView('inbox')}
+            >
+              Inbox
+              <Show when={(inbox()?.pendingCount() ?? 0) > 0}>
+                <span class="app-nav-badge">{inbox()!.pendingCount()}</span>
+              </Show>
+            </button>
+          </nav>
+          <Show when={store()!.view() === 'dag'}>
           <button
             type="button"
             class="dag-refresh"
@@ -369,6 +416,7 @@ export function App() {
               </button>
             </span>
           </Show>
+          </Show>
           {/* Subtle cutover observability: hover shows which path issued
               the session token (UT-W3). */}
           <span
@@ -382,10 +430,19 @@ export function App() {
             logout
           </button>
         </header>
-        <main class="dag-main">
-          <DagView store={store()!} />
-          <DagPanel store={store()!} conn={conn()!} />
-        </main>
+        <Show
+          when={store()!.view() === 'dag'}
+          fallback={
+            <main class="inbox-main">
+              <InboxView inbox={inbox()!} store={store()!} />
+            </main>
+          }
+        >
+          <main class="dag-main">
+            <DagView store={store()!} />
+            <DagPanel store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
+          </main>
+        </Show>
       </Show>
     </div>
   )

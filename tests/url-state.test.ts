@@ -1,4 +1,5 @@
-// Unit tests for the v3 (single-view DAG) URL contract. Run with `bun test`.
+// Unit tests for the v4 (DAG + Inbox destinations) URL contract.
+// Run with `bun test`.
 
 import { describe, expect, test } from 'bun:test'
 import {
@@ -45,8 +46,17 @@ describe('parseLocation', () => {
     expect(parseLocation('/whatever', `sel=${A}`).sel).toBe(A)
   })
 
-  test('legacy /inbox redirects home (selection unrecoverable)', () => {
-    expect(parseLocation('/inbox', '')).toEqual(defaultUrlState())
+  test('/inbox is the approval-inbox destination (inbox re-add)', () => {
+    expect(parseLocation('/inbox', '')).toEqual({ ...defaultUrlState(), view: 'inbox' })
+    expect(parseLocation('/inbox/', '')).toEqual({ ...defaultUrlState(), view: 'inbox' })
+  })
+
+  test('/inbox keeps the shared query params (the DAG working set survives)', () => {
+    const st = parseLocation('/inbox', `?sel=${A}&open=${B}&arch=1`)
+    expect(st.view).toBe('inbox')
+    expect(st.sel).toBe(A)
+    expect(st.open).toEqual([B])
+    expect(st.showArchived).toBe(true)
   })
 
   test('legacy /b/<id> maps the scope root to sel', () => {
@@ -70,34 +80,50 @@ describe('serializeState', () => {
     expect(serializeState(defaultUrlState())).toBe('/')
   })
 
+  test('the inbox destination serializes to "/inbox"', () => {
+    expect(serializeState({ ...defaultUrlState(), view: 'inbox' })).toBe('/inbox')
+    expect(serializeState({ ...defaultUrlState(), view: 'inbox', sel: A })).toBe(
+      `/inbox?sel=${A}`,
+    )
+  })
+
   test('param order is deterministic: sel, open, hid, arch', () => {
-    const st: UrlState = { sel: A, open: [B, C], hidden: [HID_AB], showArchived: true }
+    const st: UrlState = { view: 'dag', sel: A, open: [B, C], hidden: [HID_AB], showArchived: true }
     expect(serializeState(st)).toBe(`/?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
   })
 
   test('open joins with literal commas (UUIDs are URL-safe)', () => {
-    const st: UrlState = { sel: null, open: [B, C], hidden: [], showArchived: false }
+    const st: UrlState = { view: 'dag', sel: null, open: [B, C], hidden: [], showArchived: false }
     expect(serializeState(st)).toBe(`/?open=${B},${C}`)
   })
 
   test('hidden edges write `->` as `~` (pasteable, no percent-encoding)', () => {
-    const st: UrlState = { sel: null, open: [], hidden: [HID_AB, HID_CB], showArchived: false }
+    const st: UrlState = { view: 'dag', sel: null, open: [], hidden: [HID_AB, HID_CB], showArchived: false }
     expect(serializeState(st)).toBe(`/?hid=${A}~${B},${C}~${B}`)
   })
 
-  test('round trip: parse(serialize(s)) === s', () => {
-    const st: UrlState = { sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true }
-    const url = serializeState(st)
-    const [path, search] = url.split('?')
-    expect(parseLocation(path!, search ?? '')).toEqual(st)
+  test('round trip: parse(serialize(s)) === s (both destinations)', () => {
+    for (const view of ['dag', 'inbox'] as const) {
+      const st: UrlState = { view, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true }
+      const url = serializeState(st)
+      const [path, search] = url.split('?')
+      expect(parseLocation(path!, search ?? '')).toEqual(st)
+    }
   })
 })
 
 describe('classifyTransition', () => {
-  const base: UrlState = { sel: null, open: [], hidden: [], showArchived: false }
+  const base: UrlState = { view: 'dag', sel: null, open: [], hidden: [], showArchived: false }
 
   test('identical states do not touch history', () => {
     expect(classifyTransition(base, { ...base, open: [] })).toBe('none')
+  })
+
+  test('destination switches push (back walks DAG <-> Inbox)', () => {
+    expect(classifyTransition(base, { ...base, view: 'inbox' })).toBe('push')
+    expect(classifyTransition({ ...base, view: 'inbox' }, base)).toBe('push')
+    // Even when only sel changes alongside (open-in-DAG from a row).
+    expect(classifyTransition({ ...base, view: 'inbox' }, { ...base, sel: A })).toBe('push')
   })
 
   test('expansion changes push (back button walks the working set)', () => {
@@ -125,7 +151,13 @@ describe('classifyTransition', () => {
 
   test('open change dominates sel/hid changes', () => {
     expect(
-      classifyTransition(base, { sel: A, open: [A], hidden: [HID_AB], showArchived: false }),
+      classifyTransition(base, {
+        view: 'dag',
+        sel: A,
+        open: [A],
+        hidden: [HID_AB],
+        showArchived: false,
+      }),
     ).toBe('push')
   })
 })

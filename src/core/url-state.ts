@@ -4,9 +4,10 @@
 // navigable state. workload-store wires it into the live signals; no
 // component imports from here directly.
 //
-// DAG rebuild (v3) shape — ONE view, one path, three query params:
+// v4 shape — TWO destinations sharing one query contract:
 //
-//   /                        the Workload execution DAG (the only view)
+//   /                        the Workload execution DAG (the default)
+//   /inbox                   the approval inbox (pending queue)
 //   ?sel=<facetId>           selected facet -> side panel (replace)
 //   ?open=<id,id,...>        expanded node set, comma-joined, order = the
 //                            order boxes were opened (push: expansion is
@@ -22,10 +23,19 @@
 //    tests do string equality on URLs.
 //  * UUIDs are URL-safe, so the open list is joined with literal commas
 //    (never percent-encoded) to keep deep links human-pasteable.
-//  * Legacy v2 routes (/inbox, /b/<id>) and v1 queries (?scope&view&focal)
-//    redirect to "/" with a best-effort sel mapping — see migrateLegacy.
+//  * The query params are DESTINATION-INDEPENDENT: switching to /inbox keeps
+//    the DAG's working set (sel/open/hid/arch) in the URL, so flipping back
+//    restores it exactly.
+//  * Legacy v2 routes (/b/<id>) and v1 queries (?scope&view&focal) redirect
+//    to "/" with a best-effort sel mapping. /inbox — removed in the v3
+//    single-view rebuild — is a REAL destination again as of the inbox
+//    re-add (facet 9341b8bd).
+
+export type View = 'dag' | 'inbox'
 
 export interface UrlState {
+  /** Which destination is showing: the execution DAG or the approval inbox. */
+  view: View
   /** Selected facet id (drives the side panel). */
   sel: string | null
   /** Expanded node ids, in the order they were opened. */
@@ -37,17 +47,17 @@ export interface UrlState {
 }
 
 export function defaultUrlState(): UrlState {
-  return { sel: null, open: [], hidden: [], showArchived: false }
+  return { view: 'dag', sel: null, open: [], hidden: [], showArchived: false }
 }
 
 /**
  * Parse a pathname + query string into UrlState.
  *
- * Accepts search strings with or without the leading `?`. Every pathname is
- * the DAG — unknown paths behave like "/". Legacy paths/queries map their
- * old selection notion onto ?sel best-effort:
+ * Accepts search strings with or without the leading `?`. "/inbox" is the
+ * approval inbox; every other pathname is the DAG — unknown paths behave
+ * like "/". Legacy paths/queries map their old selection notion onto ?sel
+ * best-effort:
  *
- *   /inbox            -> /            (selection cannot be recovered)
  *   /b/<facetId>      -> /?sel=<id>   (old scope root becomes the selection)
  *   ?focal=<id>       -> sel=<id>     (v1)
  *   ?scope=a,b,c      -> sel=c        (v1, last scope segment; focal wins)
@@ -61,6 +71,9 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
   // Normalize the pathname: strip trailing slash (but keep "/").
   let path = pathname || '/'
   if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
+
+  // The approval inbox destination.
+  if (path === '/inbox') state.view = 'inbox'
 
   // Legacy v2 scope route: /b/<facetId> — the scope root becomes ?sel.
   if (path.startsWith('/b/')) {
@@ -117,9 +130,10 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
  * order (sel, open, hid, arch). Defaults are omitted; the default state
- * serializes to "/".
+ * serializes to "/" (or "/inbox" for the inbox destination).
  */
 export function serializeState(state: UrlState): string {
+  const base = state.view === 'inbox' ? '/inbox' : '/'
   const parts: string[] = []
   if (state.sel !== null && state.sel.length > 0) {
     parts.push(`sel=${encodeURIComponent(state.sel)}`)
@@ -135,7 +149,7 @@ export function serializeState(state: UrlState): string {
   if (state.showArchived) {
     parts.push('arch=1')
   }
-  return parts.length === 0 ? '/' : `/?${parts.join('&')}`
+  return parts.length === 0 ? base : `${base}?${parts.join('&')}`
 }
 
 export type Transition = 'push' | 'replace' | 'none'
@@ -143,14 +157,17 @@ export type Transition = 'push' | 'replace' | 'none'
 /**
  * Decide which History API method to use for a state transition.
  *
- * Policy (DAG rebuild): expanding/collapsing boxes is the primary navigation
- * of the single-view app — the back button walks the expansion history.
+ * Policy: switching destinations and expanding/collapsing boxes are the
+ * primary navigation — the back button walks destinations and the expansion
+ * history.
  *   * Identical -> none
+ *   * view changed (DAG <-> Inbox) -> push
  *   * open set changed -> push
  *   * sel / hid / arch only -> replace (selection and edge-hiding are
  *     preferences, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
+  const viewChanged = prev.view !== next.view
   const openChanged =
     prev.open.length !== next.open.length ||
     prev.open.some((id, i) => next.open[i] !== id)
@@ -160,7 +177,8 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const selChanged = prev.sel !== next.sel
   const archChanged = prev.showArchived !== next.showArchived
 
-  if (!openChanged && !hiddenChanged && !selChanged && !archChanged) return 'none'
-  if (openChanged) return 'push'
+  if (!viewChanged && !openChanged && !hiddenChanged && !selChanged && !archChanged)
+    return 'none'
+  if (viewChanged || openChanged) return 'push'
   return 'replace'
 }

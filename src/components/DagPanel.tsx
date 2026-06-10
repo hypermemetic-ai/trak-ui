@@ -10,12 +10,19 @@
 
 import { createSignal, createEffect, createMemo, For, Show, onCleanup, untrack } from 'solid-js'
 import type { WorkloadStore } from '@core/workload-store'
+import type { InboxStore } from '@core/inbox-store'
 import type { TrakConnection } from '@core/connection'
 import { isMachineRequested, statusClass, type DagNode } from '@core/dag'
 import type { Comment, TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 
-export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) {
+export function DagPanel(props: {
+  store: WorkloadStore
+  conn: TrakConnection
+  /** When provided, pending facets get an approve affordance that reuses
+   *  the inbox's store action (optimistic + session-interceptor routed). */
+  inbox?: InboxStore
+}) {
   const id = (): string | null => props.store.selected()
 
   // Fallback fetch for facets outside the loaded subtree (stale deep links).
@@ -182,6 +189,17 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
     await attempt()
   }
 
+  // ── Approve (pending -> ready), shared with the inbox ────────────────────
+  const doApprove = async (): Promise<void> => {
+    const f = facet()
+    const inbox = props.inbox
+    if (!f || !inbox) return
+    const ok = await inbox.approve(f.id)
+    // In-store facets update via the inbox's facet_updated -> applyFacet
+    // wiring; the fetched fallback copy is patched here.
+    if (ok && !props.store.node(f.id)) setFetched({ ...f, status: 'ready' })
+  }
+
   const chain = createMemo<DagNode[]>(() => {
     const sel = id()
     return sel ? props.store.ancestry(sel) : []
@@ -238,6 +256,22 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
               <div class="dag-panel-meta">
                 <span class={`badge ${statusClass(f().status)}`}>{f().status}</span>
                 <span class="meta">owner: {f().owner}</span>
+                <Show when={props.inbox && f().status.toLowerCase() === 'pending'}>
+                  <button
+                    type="button"
+                    class="inbox-approve dag-panel-approve"
+                    disabled={
+                      !!props.inbox!.writeDenied() ||
+                      props.inbox!.rowState(f().id).kind === 'approving'
+                    }
+                    title={props.inbox!.writeDenied() ?? 'approve: set status to ready'}
+                    onClick={() => void doApprove()}
+                  >
+                    {props.inbox!.rowState(f().id).kind === 'approving'
+                      ? 'approving…'
+                      : '✓ approve'}
+                  </button>
+                </Show>
               </div>
 
               {/* Machine-request switch. The USER flipping this is the

@@ -56,6 +56,7 @@ import {
   classifyTransition,
   defaultUrlState,
   type UrlState,
+  type View,
 } from './url-state'
 
 export type RootState = 'discovering' | 'ready' | 'missing' | 'error'
@@ -78,6 +79,13 @@ export interface WorkloadStore {
   visible: Accessor<Set<string>>
   /** depends_on edges with both endpoints visible, minus hidden ones. */
   shownEdges: Accessor<VisibleEdge[]>
+
+  /** Which destination is showing: the DAG canvas or the approval inbox. */
+  view: Accessor<View>
+  setView: (v: View) => void
+  /** Cross-navigation: land on the DAG with `id` selected (the ancestor
+   *  auto-reveal expands the containment chain so the node is visible). */
+  openInDag: (id: string) => void
 
   open: Accessor<string[]>
   openSet: Accessor<Set<string>>
@@ -121,6 +129,10 @@ export interface WorkloadStore {
    *  the work — meta_extra.machine_request via facet.update. */
   setMachineRequest: (facetId: string, requested: boolean) => Promise<void>
   archive: (facetId: string) => Promise<void>
+
+  /** Apply a server-updated facet to the local map (e.g. an inbox approve
+   *  flipping pending -> ready keeps the DAG node's status in sync). */
+  applyFacet: (f: Facet) => void
 
   /** Re-hydrate URL-tracked signals from a location (popstate path). */
   hydrateFromLocation: (pathname: string, search: string) => void
@@ -174,6 +186,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [edgesLoading, setEdgesLoading] = createSignal(false)
   const [facets, setFacets] = createSignal<Map<string, DagNode>>(new Map())
   const [edges, setEdges] = createSignal<DagEdge[]>([])
+  const [view, setView] = createSignal<View>(initial.view)
   const [open, setOpen] = createSignal<string[]>(initial.open)
   const [selected, setSelected] = createSignal<string | null>(initial.sel)
   const [showArchived, setShowArchived] = createSignal(initial.showArchived)
@@ -354,6 +367,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
 
   // ── URL sync (history machinery carried over from the old scope-store) ──
   const currentUrlState = (): UrlState => ({
+    view: view(),
     sel: selected(),
     open: open(),
     hidden: hiddenEdges(),
@@ -392,6 +406,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const applyUrlState = (next: UrlState): void => {
     suppressUrlWrite = true
     batch(() => {
+      setView(next.view)
       setSelected(next.sel)
       setOpen(next.open)
       setHiddenEdges(next.hidden)
@@ -463,6 +478,14 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     else expand(id)
   }
 
+  // ── Cross-navigation (inbox -> DAG) ──────────────────────────────────────
+  const openInDag = (id: string): void => {
+    batch(() => {
+      setView('dag')
+      setSelected(id)
+    })
+  }
+
   // ── Lookups ──────────────────────────────────────────────────────────────
   const node = (id: string): DagNode | undefined => facets().get(id)
 
@@ -529,6 +552,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     edges,
     visible,
     shownEdges,
+    view,
+    setView,
+    openInDag,
     open,
     openSet,
     selected,
@@ -554,6 +580,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     addNote,
     setMachineRequest,
     archive,
+    applyFacet: applyUpdatedFacet,
     hydrateFromLocation,
   }
 }

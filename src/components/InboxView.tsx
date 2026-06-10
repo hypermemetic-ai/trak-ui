@@ -1,0 +1,398 @@
+// Inbox — the approval queue destination (every status=pending facet,
+// grouped one level below the Workload root), resurrected from the
+// approval-inbox epic and re-skinned for the DAG-era app:
+//
+//   * groups are collapsible (collapsed by default — 27 groups / ~456 rows
+//     stay scannable), with per-group approve-all + count confirm;
+//   * rows approve individually (optimistic, writeDenied hint, retry);
+//   * clicking a row expands its body inline (MarkdownBody);
+//   * "open in DAG →" lands on / with ?sel=<id> — the DAG's ancestor
+//     auto-reveal expands the containment chain so the node is visible;
+//   * keyboard: j/k move the cursor, enter toggles the body, a approves,
+//     esc collapses the open body.
+//
+// All write semantics live in InboxStore (core/inbox-store.ts), which routes
+// auth-required failures through the shared session interceptor.
+
+import { For, Show, createSignal, createMemo, createEffect, onMount, onCleanup } from 'solid-js'
+import type { InboxStore } from '@core/inbox-store'
+import type { WorkloadStore } from '@core/workload-store'
+import type { PendingItem, InboxGroup } from '@core/inbox'
+import { shortId, shortDate } from '@core/inbox'
+import { MarkdownBody } from './MarkdownBody'
+
+export interface InboxViewProps {
+  inbox: InboxStore
+  store: WorkloadStore
+}
+
+export function InboxView(props: InboxViewProps) {
+  const inbox = props.inbox
+  const store = props.store
+
+  // Collapsed-by-default groups keep the queue scannable.
+  const [expanded, setExpanded] = createSignal<Set<string>>(new Set())
+  // Group id with an armed (awaiting confirm) approve-all button.
+  const [confirming, setConfirming] = createSignal<string | null>(null)
+  // Row whose body is expanded inline.
+  const [openBody, setOpenBody] = createSignal<string | null>(null)
+  // Keyboard row cursor (facet id).
+  const [cursor, setCursor] = createSignal<string | null>(null)
+
+  const toggleGroup = (id: string): void => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+    setConfirming(null)
+  }
+
+  const expandGroup = (id: string): void => {
+    setExpanded((prev) => {
+      if (prev.has(id)) return prev
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
+  }
+
+  /** The group key a row renders under (epic-level regrouping means it is
+   *  NOT always item.rootId — find it in the live groups). */
+  const groupOf = (id: string): string | null => {
+    for (const g of inbox.groups()) {
+      if (g.items.some((it) => it.id === id)) return g.rootId
+    }
+    return null
+  }
+
+  const totalShown = createMemo(() => inbox.groups().reduce((n, g) => n + g.items.length, 0))
+
+  /** All rows in display order — the cursor's traversal space. */
+  const allRows = createMemo<PendingItem[]>(() => inbox.groups().flatMap((g) => g.items))
+
+  const moveCursor = (delta: 1 | -1): void => {
+    const rows = allRows()
+    if (rows.length === 0) return
+    const cur = cursor()
+    let idx = cur ? rows.findIndex((r) => r.id === cur) : -1
+    idx = idx === -1 ? (delta === 1 ? 0 : rows.length - 1) : idx + delta
+    if (idx < 0 || idx >= rows.length) return // stop at the ends
+    const row = rows[idx]!
+    setCursor(row.id)
+    const g = groupOf(row.id)
+    if (g) expandGroup(g) // auto-expand as the cursor enters
+  }
+
+  // Keep the cursor row on screen.
+  createEffect(() => {
+    const id = cursor()
+    if (!id) return
+    queueMicrotask(() => {
+      document
+        .querySelector(`.inbox-row[data-facet-id="${id}"]`)
+        ?.scrollIntoView({ block: 'nearest' })
+    })
+  })
+
+  const isFormTarget = (t: EventTarget | null): boolean => {
+    if (!(t instanceof HTMLElement)) return false
+    return (
+      t instanceof HTMLInputElement ||
+      t instanceof HTMLTextAreaElement ||
+      t instanceof HTMLSelectElement ||
+      t.isContentEditable
+    )
+  }
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (isFormTarget(e.target)) return
+    switch (e.key) {
+      case 'j':
+        e.preventDefault()
+        moveCursor(1)
+        break
+      case 'k':
+        e.preventDefault()
+        moveCursor(-1)
+        break
+      case 'Enter': {
+        const id = cursor()
+        if (id) {
+          e.preventDefault()
+          setOpenBody(openBody() === id ? null : id)
+        }
+        break
+      }
+      case 'a': {
+        const id = cursor()
+        if (id) {
+          e.preventDefault()
+          void inbox.approve(id)
+        }
+        break
+      }
+      case 'Escape':
+        if (openBody()) {
+          e.preventDefault()
+          setOpenBody(null)
+        }
+        break
+    }
+  }
+
+  // The view only mounts while the inbox destination is showing, so the
+  // listener never fights the DAG's keyboard surface.
+  onMount(() => {
+    window.addEventListener('keydown', onKeyDown)
+    onCleanup(() => window.removeEventListener('keydown', onKeyDown))
+  })
+
+  const writeHint = (): string | undefined => inbox.writeDenied() ?? undefined
+
+  const GroupHeader = (g: InboxGroup) => {
+    const pendingInGroup = (): PendingItem[] => inbox.subtreeOf(g.rootId)
+    const progress = (): { done: number; total: number; failures: string[] } | null => {
+      const p = inbox.bulkProgress()
+      return p && p.scopeId === g.rootId ? p : null
+    }
+    return (
+      <header class="inbox-group-header">
+        <button
+          type="button"
+          class="inbox-group-toggle"
+          onClick={() => toggleGroup(g.rootId)}
+          aria-expanded={expanded().has(g.rootId)}
+        >
+          <span class="chevron">{expanded().has(g.rootId) ? '▾' : '▸'}</span>
+          <span class="inbox-group-title">{g.rootTitle}</span>
+          <span class="inbox-group-count">{g.items.length}</span>
+        </button>
+        <button
+          type="button"
+          class="inbox-open-dag"
+          title="open this group in the DAG"
+          onClick={() => store.openInDag(g.rootId)}
+        >
+          open in DAG →
+        </button>
+        <Show when={progress()}>
+          {(p) => (
+            <span
+              class={`inbox-bulk-progress ${p().failures.length > 0 ? 'has-failures' : ''}`}
+            >
+              {p().done < p().total
+                ? `approving ${p().done}/${p().total}…`
+                : p().failures.length > 0
+                  ? `${p().failures.length}/${p().total} failed`
+                  : null}
+            </span>
+          )}
+        </Show>
+        <Show
+          when={confirming() === g.rootId}
+          fallback={
+            <button
+              type="button"
+              class="inbox-approve-all"
+              disabled={!!inbox.writeDenied() || pendingInGroup().length === 0}
+              title={writeHint()}
+              onClick={() => setConfirming(g.rootId)}
+            >
+              approve all
+            </button>
+          }
+        >
+          <span class="inbox-confirm">
+            Approve {pendingInGroup().length} facets under {g.rootTitle}?
+            <button
+              type="button"
+              class="confirm-yes"
+              onClick={() => {
+                setConfirming(null)
+                void inbox.approveSubtree(g.rootId)
+              }}
+            >
+              approve {pendingInGroup().length}
+            </button>
+            <button type="button" class="confirm-no" onClick={() => setConfirming(null)}>
+              cancel
+            </button>
+          </span>
+        </Show>
+      </header>
+    )
+  }
+
+  const Row = (item: PendingItem) => {
+    const state = () => inbox.rowState(item.id)
+    return (
+      <div
+        class={`inbox-row ${state().kind === 'approved' ? 'is-approved' : ''} ${
+          cursor() === item.id ? 'is-cursor' : ''
+        } ${openBody() === item.id ? 'is-open' : ''}`}
+        data-facet-id={item.id}
+      >
+        <div
+          class="inbox-row-main"
+          onClick={() => {
+            setCursor(item.id)
+            setOpenBody(openBody() === item.id ? null : item.id)
+          }}
+        >
+          <span class="inbox-row-title">{item.title}</span>
+          <span class="inbox-row-id">{shortId(item.id)}</span>
+          <Show when={item.priority}>
+            <span class={`chip chip-priority chip-priority-${item.priority}`}>
+              {item.priority}
+            </span>
+          </Show>
+          <For each={item.tags}>{(t) => <span class="chip chip-tag">{t}</span>}</For>
+          <span class="inbox-row-date">{shortDate(item.createdAt)}</span>
+          <button
+            type="button"
+            class="inbox-open-dag"
+            title="open in the DAG (selected + revealed)"
+            onClick={(ev) => {
+              ev.stopPropagation()
+              store.openInDag(item.id)
+            }}
+          >
+            open in DAG →
+          </button>
+          <Show
+            when={state().kind !== 'approved'}
+            fallback={<span class="badge badge-ready">ready</span>}
+          >
+            <button
+              type="button"
+              class="inbox-approve"
+              disabled={!!inbox.writeDenied() || state().kind === 'approving'}
+              title={writeHint() ?? 'set status to ready'}
+              onClick={(ev) => {
+                ev.stopPropagation()
+                void inbox.approve(item.id)
+              }}
+            >
+              {state().kind === 'approving' ? 'approving…' : '✓ approve'}
+            </button>
+          </Show>
+        </div>
+        <Show when={state().kind === 'error'}>
+          <div class="inbox-row-error">
+            {(state() as { kind: 'error'; message: string }).message}
+            <button
+              type="button"
+              class="inbox-retry"
+              disabled={!!inbox.writeDenied()}
+              title={writeHint()}
+              onClick={() => void inbox.approve(item.id)}
+            >
+              retry
+            </button>
+          </div>
+        </Show>
+        <Show when={openBody() === item.id}>
+          <div class="inbox-row-body">
+            <Show when={item.body} fallback={<p class="meta">(no body)</p>}>
+              {(body) => (
+                <MarkdownBody source={body()} onNavigate={(fid) => store.openInDag(fid)} />
+              )}
+            </Show>
+          </div>
+        </Show>
+      </div>
+    )
+  }
+
+  return (
+    <div class="inbox-view">
+      <div class="inbox-toolbar">
+        <input
+          type="text"
+          class="inbox-filter-text"
+          placeholder="filter by title…"
+          value={inbox.textFilter()}
+          onInput={(e) => inbox.setTextFilter(e.currentTarget.value)}
+        />
+        <select
+          class="inbox-filter-tag"
+          value={inbox.tagFilter()}
+          onChange={(e) => inbox.setTagFilter(e.currentTarget.value)}
+        >
+          <option value="">all tags</option>
+          <For each={inbox.tags()}>{(t) => <option value={t}>{t}</option>}</For>
+        </select>
+        <button
+          type="button"
+          class="inbox-sort"
+          onClick={() => inbox.setSort(inbox.sort() === 'newest' ? 'oldest' : 'newest')}
+          title="toggle sort order"
+        >
+          {inbox.sort() === 'newest' ? 'recent first ↓' : 'oldest first ↑'}
+        </button>
+        <button
+          type="button"
+          class="inbox-refresh"
+          onClick={() => void inbox.refresh()}
+          disabled={inbox.loading()}
+        >
+          refresh
+        </button>
+        <span class="inbox-total">
+          {inbox.pendingCount()} pending
+          <Show when={totalShown() !== inbox.items().length}> · {totalShown()} shown</Show>
+        </span>
+      </div>
+
+      <Show when={inbox.writeDenied()}>
+        <div class="inbox-banner error">approvals disabled — {inbox.writeDenied()}</div>
+      </Show>
+      <Show when={inbox.loadError()}>
+        <div class="inbox-banner error">{inbox.loadError()}</div>
+      </Show>
+      <Show when={inbox.loading()}>
+        <div class="inbox-banner">loading pending facets…</div>
+      </Show>
+
+      <div class="inbox-groups">
+        <For each={inbox.groups()}>
+          {(g) => (
+            <section class="inbox-group">
+              {GroupHeader(g)}
+              <Show when={expanded().has(g.rootId)}>
+                <div class="inbox-rows">
+                  <For each={g.items}>{(item) => Row(item)}</For>
+                </div>
+              </Show>
+            </section>
+          )}
+        </For>
+        <Show when={!inbox.loading() && inbox.groups().length === 0}>
+          <div class="inbox-empty">
+            <Show
+              when={inbox.items().length === 0 || inbox.pendingCount() === 0}
+              fallback={<p>no pending facets match the current filter</p>}
+            >
+              <p class="inbox-all-clear">all clear — nothing pending</p>
+              <button
+                type="button"
+                class="inbox-goto-dag"
+                onClick={() => store.setView('dag')}
+              >
+                back to the DAG →
+              </button>
+            </Show>
+          </div>
+        </Show>
+      </div>
+
+      <footer class="kbd-hints">
+        <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>enter</kbd> body · <kbd>a</kbd> approve ·{' '}
+        <kbd>esc</kbd> close
+      </footer>
+    </div>
+  )
+}
