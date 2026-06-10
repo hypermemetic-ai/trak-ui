@@ -215,29 +215,34 @@ body {
 }
 
 .dag-canvas {
-  /* Width tracks the scroll container so flex rows WRAP — expansion makes
-     space vertically ("space is made to show everyone") instead of running
-     off the right edge. Height still grows/scrolls freely. */
+  /* Sized by the dagre layout (the root-row carries explicit dimensions);
+     wide graphs scroll horizontally, tall ones vertically. */
   position: relative;
+  width: max-content;
+  min-width: 100%;
   min-height: 100%;
   padding: 24px;
 }
 
-.dag-root-row,
-.dag-box-children {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: flex-start;
+/* Containers position their children absolutely from the layout result
+   (core/layout.ts) — dagre ranks inside dep-edged containers, flow grid
+   otherwise. */
+.dag-root-row {
+  position: relative;
 }
 
-.dag-root-row { gap: 18px; }
+.dag-box-children {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
 
 /* ─── Node cards ─────────────────────────────────────────────────────────── */
 
 .dag-node {
   position: relative;
   z-index: 2;
+  width: max-content;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -247,10 +252,14 @@ body {
   border-left: 3px solid var(--st);
   border-radius: 8px;
   cursor: pointer;
-  max-width: 360px;
+  max-width: 300px;
   transition: opacity 0.15s ease, border-color 0.12s ease;
   will-change: transform;
 }
+
+/* Canvas-placed cards are absolutely positioned by the layout engine;
+   in-header cards stay in the header's flex flow. */
+.dag-node.placed { position: absolute; }
 
 .dag-node:hover { border-color: #58a6ff; }
 .dag-node.selected { outline: 2px solid #58a6ff; outline-offset: 1px; }
@@ -271,10 +280,10 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 250px;
+  max-width: 160px;
 }
 
-.dag-box-header .dag-title { max-width: 420px; }
+.dag-box-header .dag-title { max-width: 300px; }
 
 /* Child-count chip — doubles as the expand control on collapsed nodes. */
 .dag-kids {
@@ -321,8 +330,10 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 /* ─── Boxes (recursive in-place expansion) ───────────────────────────────── */
 
 .dag-box {
-  position: relative;
+  position: absolute;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
   background: rgba(22, 27, 34, 0.55);
   border: 1px solid #3d444d;
   border-radius: 10px;
@@ -339,6 +350,9 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 }
 
 .dag-box-header .dag-node.in-header {
+  /* flex: none keeps the natural width measurable — the layout engine uses
+     it as the box's minimum width. */
+  flex: none;
   background: transparent;
   border-color: transparent;
   border-left: 3px solid var(--st);
@@ -361,9 +375,6 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 }
 .dag-box-close:hover { color: #f85149; border-color: #f85149; }
 
-.dag-box-children {
-  padding: 14px;
-}
 
 @keyframes dag-pop {
   from {
@@ -386,7 +397,12 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   overflow: visible;
   pointer-events: none;
   z-index: 3;
+  transition: opacity 0.12s ease;
 }
+
+/* While a FLIP reflow settles, routes are already at their final geometry —
+   dim briefly so gliding nodes don't look detached from their edges. */
+.dag-edges.settling { opacity: 0.3; }
 
 .dag-edge-hit {
   fill: none;
@@ -398,7 +414,7 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 
 .dag-edge-line {
   fill: none;
-  stroke-width: 1.6;
+  stroke-width: 1.5;
   transition: opacity 0.15s ease;
 }
 

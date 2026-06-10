@@ -1,0 +1,346 @@
+// Layered (dagre) layout for the Workload execution DAG.
+//
+// Every container — the root canvas and each expanded box — lays out its
+// direct children independently with dagre (rankdir TB, the mermaid TD
+// look): dependencies sit above their dependents, edges flow downward.
+// Containers with ZERO internal dep edges fall back to a pure flow-wrap
+// grid so 20 unconnected children don't become one endless rank row.
+//
+// Sizing is recursive bottom-up: the deepest open boxes are laid out first
+// and their resulting dimensions (+ header / padding) become their node
+// size in the parent's graph. The DOM renders every child absolutely
+// positioned from this result; FLIP (core/flip.ts) animates the deltas.
+//
+// Framework-free and DOM-free — bun-testable. Card sizes arrive through a
+// `sizes` map measured by the view (keys `card:<id>` for canvas cards,
+// `hdr:<id>` for in-header cards); missing entries use a title-length
+// estimate that the first ResizeObserver pass corrects.
+
+import dagre from '@dagrejs/dagre'
+import { renderableChildren, type DagIndex, type DagEdge, type DagNode } from './dag'
+
+export interface Size {
+  w: number
+  h: number
+}
+
+export interface Pt {
+  x: number
+  y: number
+}
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface PlacedNode {
+  /** Position within the parent's children-container (padding baked in). */
+  rel: Rect
+  /** Position in root-row (canvas) coordinates. */
+  abs: Rect
+  expanded: boolean
+  /** Height of the box header strip (0 for collapsed cards). */
+  headerH: number
+}
+
+export interface DagLayout {
+  nodes: Map<string, PlacedNode>
+  /** dagre-routed intra-container edges in canvas coords, key `${up}->${down}`. */
+  routes: Map<string, Pt[]>
+  /** Size of the root container element. */
+  rootSize: Size
+}
+
+// Spacing constants — keep consistent with the previous flex gaps (14/18px).
+export const BOX_PAD = 14
+export const GRID_GAP = 14
+export const RANK_SEP = 44
+export const NODE_SEP = 18
+/** Grid fallback aims for a row-dominant aspect (cards are wide and short). */
+const GRID_ASPECT = 5
+/** Box header chrome: 8px top/bottom padding + 1px border-bottom. */
+const HEADER_VPAD = 17
+/** Header width beyond the card: 10px side paddings + 8px gap + 22px close + borders. */
+const HEADER_EXTRA = 52
+
+/** Pre-measurement estimate for a card; corrected by the first measure pass. */
+export function estimateCardSize(title: string): Size {
+  return { w: Math.min(300, Math.max(120, 96 + title.length * 6.4)), h: 35 }
+}
+
+export type SizeMap = ReadonlyMap<string, Size>
+
+const cardSize = (sizes: SizeMap, n: DagNode): Size =>
+  sizes.get(`card:${n.id}`) ?? estimateCardSize(n.title)
+
+const headerCardSize = (sizes: SizeMap, n: DagNode): Size =>
+  sizes.get(`hdr:${n.id}`) ?? estimateCardSize(n.title)
+
+// ─── Container algorithms ───────────────────────────────────────────────────
+
+interface Item {
+  id: string
+  size: Size
+}
+
+interface ContainerResult {
+  /** Child positions relative to the container origin (no padding). */
+  pos: Map<string, Rect>
+  /** Edge polylines relative to the container origin, key `${up}->${down}`. */
+  routes: Map<string, Pt[]>
+  size: Size
+}
+
+/** Flow-wrap grid for containers with no internal dependency edges. The
+ *  row width never exceeds `avail` (the viewport keeps nodes on screen)
+ *  except when a single child is wider than it. */
+export function gridLayout(
+  items: readonly Item[],
+  gap: number = GRID_GAP,
+  avail: number = Infinity,
+): ContainerResult {
+  const pos = new Map<string, Rect>()
+  if (items.length === 0) return { pos, routes: new Map(), size: { w: 0, h: 0 } }
+
+  let maxW = 0
+  let area = 0
+  for (const it of items) {
+    maxW = Math.max(maxW, it.size.w)
+    area += (it.size.w + gap) * (it.size.h + gap)
+  }
+  const target = Math.max(maxW, Math.min(Math.ceil(Math.sqrt(area * GRID_ASPECT)), avail))
+
+  let x = 0
+  let y = 0
+  let rowH = 0
+  let width = 0
+  for (const it of items) {
+    if (x > 0 && x + it.size.w > target) {
+      x = 0
+      y += rowH + gap
+      rowH = 0
+    }
+    pos.set(it.id, { x, y, w: it.size.w, h: it.size.h })
+    rowH = Math.max(rowH, it.size.h)
+    width = Math.max(width, x + it.size.w)
+    x += it.size.w + gap
+  }
+  return { pos, routes: new Map(), size: { w: width, h: y + rowH } }
+}
+
+/** Dagre layered layout for containers with internal dependency edges.
+ *  `deps` are upstream→downstream pairs (arrow points at the dependent). */
+export function dagreLayout(
+  items: readonly Item[],
+  deps: readonly { up: string; down: string }[],
+): ContainerResult {
+  const g = new dagre.graphlib.Graph()
+  g.setGraph({ rankdir: 'TB', ranksep: RANK_SEP, nodesep: NODE_SEP, marginx: 0, marginy: 0 })
+  g.setDefaultEdgeLabel(() => ({}))
+  for (const it of items) g.setNode(it.id, { width: it.size.w, height: it.size.h })
+  for (const d of deps) g.setEdge(d.up, d.down)
+  dagre.layout(g)
+
+  // Normalize: dagre coordinates are centers; shift everything so the
+  // bounding box (nodes + edge points) starts at (0,0).
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const it of items) {
+    const n = g.node(it.id)
+    minX = Math.min(minX, n.x - n.width / 2)
+    minY = Math.min(minY, n.y - n.height / 2)
+    maxX = Math.max(maxX, n.x + n.width / 2)
+    maxY = Math.max(maxY, n.y + n.height / 2)
+  }
+  const edgePts = new Map<string, Pt[]>()
+  for (const d of deps) {
+    const e = g.edge(d.up, d.down)
+    if (!e?.points) continue
+    for (const p of e.points) {
+      minX = Math.min(minX, p.x)
+      minY = Math.min(minY, p.y)
+      maxX = Math.max(maxX, p.x)
+      maxY = Math.max(maxY, p.y)
+    }
+    edgePts.set(`${d.up}->${d.down}`, e.points)
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0
+    minY = 0
+    maxX = 0
+    maxY = 0
+  }
+
+  const pos = new Map<string, Rect>()
+  for (const it of items) {
+    const n = g.node(it.id)
+    pos.set(it.id, {
+      x: n.x - n.width / 2 - minX,
+      y: n.y - n.height / 2 - minY,
+      w: it.size.w,
+      h: it.size.h,
+    })
+  }
+  const routes = new Map<string, Pt[]>()
+  for (const [key, pts] of edgePts) {
+    routes.set(
+      key,
+      pts.map((p) => ({ x: p.x - minX, y: p.y - minY })),
+    )
+  }
+  return { pos, routes, size: { w: maxX - minX, h: maxY - minY } }
+}
+
+/** Stack two container results vertically (dagre graph above, loose grid
+ *  below) — used when a container mixes dep-edged and unconnected children. */
+function stackResults(top: ContainerResult, bottom: ContainerResult, gap: number): ContainerResult {
+  const pos = new Map(top.pos)
+  const dy = top.size.h + gap
+  for (const [id, r] of bottom.pos) pos.set(id, { ...r, y: r.y + dy })
+  return {
+    pos,
+    routes: top.routes,
+    size: { w: Math.max(top.size.w, bottom.size.w), h: dy + bottom.size.h },
+  }
+}
+
+// ─── The full recursive layout ──────────────────────────────────────────────
+
+export function computeLayout(
+  index: DagIndex,
+  open: ReadonlySet<string>,
+  showArchived: boolean,
+  edges: readonly DagEdge[],
+  sizes: SizeMap,
+  /** Viewport content width — grids wrap inside it so nodes stay on screen.
+   *  (Ranked dagre graphs keep their natural width; only genuinely wide
+   *  dependency graphs ever scroll.) */
+  maxWidth: number = Infinity,
+): DagLayout {
+  const nodes = new Map<string, PlacedNode>()
+  const routes = new Map<string, Pt[]>()
+
+  // depends_on pairs as upstream→downstream (from depends_on to ⇒ to is up).
+  const deps: { up: string; down: string }[] = []
+  const depSeen = new Set<string>()
+  for (const e of edges) {
+    if (e.kind !== 'depends_on' || e.fromId === e.toId) continue
+    const key = `${e.toId}->${e.fromId}`
+    if (depSeen.has(key)) continue
+    depSeen.add(key)
+    deps.push({ up: e.toId, down: e.fromId })
+  }
+
+  /** Edge routes per container, relative to its content origin. */
+  const containerRoutes = new Map<string, Map<string, Pt[]>>()
+
+  /** Bottom-up: lay out a container's children; returns the content size
+   *  INCLUDING `pad` on all sides (child rel positions have pad baked in).
+   *  `avail` is the width budget the container should try to stay inside. */
+  const layoutContainer = (cid: string, pad: number, avail: number): Size => {
+    const kids = renderableChildren(index, cid, showArchived)
+    const innerAvail = Math.max(280, avail - 2 * pad)
+    const items: Item[] = []
+    const meta = new Map<string, { expanded: boolean; headerH: number }>()
+    for (const k of kids) {
+      const expandable = renderableChildren(index, k.id, showArchived).length > 0
+      if (open.has(k.id) && expandable) {
+        const content = layoutContainer(k.id, BOX_PAD, innerAvail)
+        const hc = headerCardSize(sizes, k)
+        const headerH = hc.h + HEADER_VPAD
+        items.push({
+          id: k.id,
+          size: {
+            w: Math.max(content.w, hc.w + HEADER_EXTRA),
+            h: headerH + content.h,
+          },
+        })
+        meta.set(k.id, { expanded: true, headerH })
+      } else {
+        items.push({ id: k.id, size: cardSize(sizes, k) })
+        meta.set(k.id, { expanded: false, headerH: 0 })
+      }
+    }
+
+    const idSet = new Set(kids.map((k) => k.id))
+    const local = deps.filter((d) => idSet.has(d.up) && idSet.has(d.down))
+
+    // Dep-edged children get dagre ranks; the unconnected rest wrap into a
+    // grid BELOW the graph (instead of one endless rank-0 row stretching
+    // past the screen edge). No edges at all => pure grid.
+    let result: ContainerResult
+    if (local.length === 0) {
+      result = gridLayout(items, GRID_GAP, innerAvail)
+    } else {
+      const inGraph = new Set(local.flatMap((d) => [d.up, d.down]))
+      const connected = items.filter((i) => inGraph.has(i.id))
+      const loose = items.filter((i) => !inGraph.has(i.id))
+      const graph = dagreLayout(connected, local)
+      result =
+        loose.length === 0
+          ? graph
+          : stackResults(
+              graph,
+              gridLayout(loose, GRID_GAP, Math.max(innerAvail, graph.size.w)),
+              RANK_SEP,
+            )
+    }
+
+    for (const [id, r] of result.pos) {
+      const m = meta.get(id)!
+      nodes.set(id, {
+        rel: { x: r.x + pad, y: r.y + pad, w: r.w, h: r.h },
+        abs: { x: 0, y: 0, w: r.w, h: r.h }, // filled by the top-down pass
+        expanded: m.expanded,
+        headerH: m.headerH,
+      })
+    }
+    const padded = new Map<string, Pt[]>()
+    for (const [key, pts] of result.routes) {
+      padded.set(
+        key,
+        pts.map((p) => ({ x: p.x + pad, y: p.y + pad })),
+      )
+    }
+    containerRoutes.set(cid, padded)
+    return { w: result.size.w + 2 * pad, h: result.size.h + 2 * pad }
+  }
+
+  const rootSize = layoutContainer(index.rootId, 0, maxWidth)
+
+  // Top-down pass: accumulate content origins into canvas-absolute coords.
+  const finalize = (cid: string, ox: number, oy: number): void => {
+    for (const k of renderableChildren(index, cid, showArchived)) {
+      const p = nodes.get(k.id)
+      if (!p) continue
+      p.abs = { x: ox + p.rel.x, y: oy + p.rel.y, w: p.rel.w, h: p.rel.h }
+      if (p.expanded) {
+        // Children-container sits below the header inside the box.
+        finalize(k.id, p.abs.x, p.abs.y + p.headerH)
+      }
+    }
+    const local = containerRoutes.get(cid)
+    if (local) {
+      for (const [key, pts] of local) {
+        routes.set(
+          key,
+          pts.map((p) => ({ x: p.x + ox, y: p.y + oy })),
+        )
+      }
+    }
+  }
+  finalize(index.rootId, 0, 0)
+
+  return { nodes, routes, rootSize }
+}
+
+export const EMPTY_LAYOUT: DagLayout = {
+  nodes: new Map(),
+  routes: new Map(),
+  rootSize: { w: 0, h: 0 },
+}

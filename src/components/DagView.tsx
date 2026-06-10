@@ -1,13 +1,22 @@
 // The Workload execution DAG — the app's single view.
 //
-// Layout: nested HTML containers (flex), NOT force-direction. A collapsed
-// facet is a card; an expanded facet becomes a bounded box whose header is
-// the facet's own card, with its children laid out inside — recursively, to
-// any depth. Expansion/collapse reflows the whole canvas with FLIP-style
-// transitions (core/flip.ts); depends_on edges are drawn by an absolutely
-// positioned SVG overlay that measures node anchors with
-// getBoundingClientRect and re-measures in a rAF burst while layout settles
-// (plus a ResizeObserver for anything else that moves the canvas).
+// Layout: layered, mermaid-style. Every container (the root canvas and each
+// expanded box) lays out its direct children with dagre (core/layout.ts,
+// rankdir TB); containers with no internal dep edges fall back to a flow
+// grid. Children are absolutely positioned from the layout result; a
+// collapsed facet is a card, an expanded facet becomes a bounded box whose
+// header is the facet's own card — recursively, to any depth.
+//
+// Card sizes are DOM-measured (a shared ResizeObserver feeds a sizes map;
+// expand/collapse re-measures synchronously inside the FLIP mutation so the
+// final geometry is known before the animation inverts). Expansion reflows
+// with FLIP transitions (core/flip.ts).
+//
+// Edges: intra-container routes come from dagre's points; cross-container
+// edges are Manhattan-routed around node cards (core/route.ts). Both render
+// as rounded polylines in an SVG overlay positioned from layout coordinates
+// — no per-frame DOM measuring. During a FLIP settle the overlay briefly
+// dims (nodes glide into routes that are already final).
 
 import {
   createContext,
@@ -19,7 +28,9 @@ import {
   useContext,
   For,
   Show,
+  untrack,
   type Accessor,
+  type JSX,
 } from 'solid-js'
 import type { WorkloadStore } from '@core/workload-store'
 import {
@@ -31,6 +42,15 @@ import {
   type DagNode,
   type VisibleEdge,
 } from '@core/dag'
+import {
+  computeLayout,
+  EMPTY_LAYOUT,
+  type DagLayout,
+  type PlacedNode,
+  type Rect,
+  type Size,
+} from '@core/layout'
+import { routeCross, roundedPath, rectContains, polylineHitsRect } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
 
 interface DagCtx {
@@ -40,6 +60,11 @@ interface DagCtx {
   /** Hover neighborhood (null = nothing hovered, nobody dims). */
   hot: Accessor<Set<string> | null>
   hotEdges: Accessor<Set<string> | null>
+  /** The computed dagre/grid layout for everything visible. */
+  layout: Accessor<DagLayout>
+  /** Card-size measurement registry (keys `card:<id>` / `hdr:<id>`). */
+  registerMeasure: (key: string, el: HTMLElement) => void
+  unregisterMeasure: (key: string) => void
 }
 
 const DagContext = createContext<DagCtx>()
@@ -50,10 +75,12 @@ function useDag(): DagCtx {
   return ctx
 }
 
+const px = (v: number): string => `${Math.round(v * 100) / 100}px`
+
 // ─── Node card ──────────────────────────────────────────────────────────────
 
-function NodeCard(props: { id: string; inHeader?: boolean }) {
-  const { store, toggle, hot } = useDag()
+function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<PlacedNode | undefined> }) {
+  const { store, toggle, hot, registerMeasure, unregisterMeasure } = useDag()
   const n = (): DagNode | undefined => store.node(props.id)
   const kidCount = (): number => {
     const idx = store.index()
@@ -73,15 +100,26 @@ function NodeCard(props: { id: string; inHeader?: boolean }) {
     const f = n()
     const parts = ['dag-node', f ? statusClass(f.status) : 'st-other']
     if (props.inHeader) parts.push('in-header')
+    else parts.push('placed')
     if (store.selected() === props.id) parts.push('selected')
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
     if (dimmed()) parts.push('dim')
     return parts.join(' ')
   }
 
+  const style = (): JSX.CSSProperties | undefined => {
+    const p = props.place?.()
+    return p ? { left: px(p.rel.x), top: px(p.rel.y) } : undefined
+  }
+
+  const measureKey = props.inHeader ? `hdr:${props.id}` : `card:${props.id}`
+  onCleanup(() => unregisterMeasure(measureKey))
+
   return (
     <div
+      ref={(el) => registerMeasure(measureKey, el)}
       class={classes()}
+      style={style()}
       data-flip-id={`node:${props.id}`}
       data-node-anchor={props.id}
       data-node-id={props.id}
@@ -136,16 +174,28 @@ function NodeCard(props: { id: string; inHeader?: boolean }) {
 // ─── Recursive node/box ─────────────────────────────────────────────────────
 
 function NodeBox(props: { id: string }) {
-  const { store, toggle } = useDag()
+  const { store, toggle, layout } = useDag()
   const children = createMemo<DagNode[]>(() => {
     const idx = store.index()
     return idx ? renderableChildren(idx, props.id, store.showArchived()) : []
   })
   const expanded = (): boolean => store.openSet().has(props.id) && children().length > 0
+  const place = (): PlacedNode | undefined => layout().nodes.get(props.id)
+
+  const boxStyle = (): JSX.CSSProperties => {
+    const p = place()
+    if (!p) return {}
+    return { left: px(p.rel.x), top: px(p.rel.y), width: px(p.rel.w), height: px(p.rel.h) }
+  }
 
   return (
-    <Show when={expanded()} fallback={<NodeCard id={props.id} />}>
-      <section class="dag-box" data-flip-id={`box:${props.id}`} data-box-id={props.id}>
+    <Show when={expanded()} fallback={<NodeCard id={props.id} place={place} />}>
+      <section
+        class="dag-box"
+        style={boxStyle()}
+        data-flip-id={`box:${props.id}`}
+        data-box-id={props.id}
+      >
         <header class="dag-box-header">
           <NodeCard id={props.id} inHeader />
           <button
@@ -174,93 +224,61 @@ interface EdgePath {
   blocking: boolean
 }
 
-function routeEdge(s: DOMRect, t: DOMRect, origin: DOMRect): string {
-  const sx = { cx: s.left + s.width / 2 - origin.left, cy: s.top + s.height / 2 - origin.top }
-  const tx = { cx: t.left + t.width / 2 - origin.left, cy: t.top + t.height / 2 - origin.top }
-  const dx = tx.cx - sx.cx
-  const dy = tx.cy - sx.cy
+function EdgeLayer(props: { settling: Accessor<boolean> }) {
+  const { store, hotEdges, layout } = useDag()
 
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    // Horizontal exit/entry.
-    const sgn = dx >= 0 ? 1 : -1
-    const x1 = sx.cx + (sgn * s.width) / 2
-    const y1 = sx.cy
-    const x2 = tx.cx - (sgn * t.width) / 2
-    const y2 = tx.cy
-    const o = Math.min(Math.max(Math.abs(x2 - x1) / 2, 32), 180) * sgn
-    return `M ${x1} ${y1} C ${x1 + o} ${y1}, ${x2 - o} ${y2}, ${x2} ${y2}`
-  }
-  // Vertical exit/entry.
-  const sgn = dy >= 0 ? 1 : -1
-  const x1 = sx.cx
-  const y1 = sx.cy + (sgn * s.height) / 2
-  const x2 = tx.cx
-  const y2 = tx.cy - (sgn * t.height) / 2
-  const o = Math.min(Math.max(Math.abs(y2 - y1) / 2, 32), 180) * sgn
-  return `M ${x1} ${y1} C ${x1} ${y1 + o}, ${x2} ${y2 - o}, ${x2} ${y2}`
-}
+  // Card-shaped obstacles (collapsed cards + box header strips) and foreign
+  // box rects, derived once per layout.
+  const world = createMemo(() => {
+    const lay = layout()
+    const cards: { id: string; rect: Rect }[] = []
+    const boxes: { id: string; rect: Rect }[] = []
+    for (const [id, p] of lay.nodes) {
+      if (p.expanded) {
+        cards.push({ id, rect: { x: p.abs.x, y: p.abs.y, w: p.abs.w, h: p.headerH } })
+        boxes.push({ id, rect: p.abs })
+      } else {
+        cards.push({ id, rect: p.abs })
+      }
+    }
+    return { cards, boxes }
+  })
 
-function EdgeLayer(props: { canvas: () => HTMLElement | undefined }) {
-  const { store, hotEdges } = useDag()
-  const [paths, setPaths] = createSignal<EdgePath[]>([])
-
-  const measure = (): void => {
-    const canvas = props.canvas()
-    if (!canvas) return
-    const origin = canvas.getBoundingClientRect()
+  const paths = createMemo<EdgePath[]>(() => {
+    const lay = layout()
+    const { cards, boxes } = world()
     const out: EdgePath[] = []
     for (const e of store.shownEdges()) {
-      const fromEl = canvas.querySelector<HTMLElement>(`[data-node-anchor="${e.upstreamId}"]`)
-      const toEl = canvas.querySelector<HTMLElement>(`[data-node-anchor="${e.downstreamId}"]`)
-      if (!fromEl || !toEl) continue
+      const s = lay.nodes.get(e.upstreamId)?.abs
+      const t = lay.nodes.get(e.downstreamId)?.abs
+      if (!s || !t) continue
+      const obstacles = cards
+        .filter((c) => c.id !== e.upstreamId && c.id !== e.downstreamId)
+        .map((c) => c.rect)
+
+      // Intra-container: prefer dagre's route — unless a wide fan-out made it
+      // slice through a sibling card, in which case fall back to the
+      // Manhattan router (the no-edge-through-a-card rule is hard).
+      const dagreRoute = lay.routes.get(e.key)
+      if (dagreRoute && !polylineHitsRect(dagreRoute, obstacles)) {
+        out.push({ key: e.key, d: roundedPath(dagreRoute), blocking: e.blocking })
+        continue
+      }
+
+      // Cross-container (or rescued intra): route around cards, penalizing
+      // foreign box interiors so channels between boxes win when they exist.
+      const sc = { x: s.x + s.w / 2, y: s.y + s.h / 2 }
+      const tc = { x: t.x + t.w / 2, y: t.y + t.h / 2 }
+      const soft = boxes
+        .filter((b) => !rectContains(b.rect, sc) && !rectContains(b.rect, tc))
+        .map((b) => b.rect)
       out.push({
         key: e.key,
-        d: routeEdge(fromEl.getBoundingClientRect(), toEl.getBoundingClientRect(), origin),
+        d: roundedPath(routeCross(s, t, obstacles, soft)),
         blocking: e.blocking,
       })
     }
-    setPaths(out)
-  }
-
-  // rAF burst: re-measure every frame while layout is settling (FLIP
-  // transitions move anchors for ~320ms), then go quiet.
-  let rafId = 0
-  let burstUntil = 0
-  const tick = (): void => {
-    rafId = requestAnimationFrame(() => {
-      measure()
-      if (performance.now() < burstUntil) tick()
-      else rafId = 0
-    })
-  }
-  const burst = (ms: number): void => {
-    burstUntil = Math.max(burstUntil, performance.now() + ms)
-    if (!rafId) tick()
-  }
-
-  createEffect(() => {
-    // Track everything that can move anchors or change the edge set.
-    store.shownEdges()
-    store.open()
-    store.showArchived()
-    burst(FLIP_DURATION_MS + 150)
-  })
-
-  onMount(() => {
-    const canvas = props.canvas()
-    const ro = new ResizeObserver(() => burst(80))
-    if (canvas) ro.observe(canvas)
-    const onResize = (): void => burst(80)
-    window.addEventListener('resize', onResize)
-    // transitionend from any FLIP'd element → settle measurement.
-    const onTransitionEnd = (): void => burst(32)
-    canvas?.addEventListener('transitionend', onTransitionEnd)
-    onCleanup(() => {
-      ro.disconnect()
-      window.removeEventListener('resize', onResize)
-      canvas?.removeEventListener('transitionend', onTransitionEnd)
-      if (rafId) cancelAnimationFrame(rafId)
-    })
+    return out
   })
 
   const edgeClass = (p: EdgePath): string => {
@@ -271,12 +289,12 @@ function EdgeLayer(props: { canvas: () => HTMLElement | undefined }) {
   }
 
   return (
-    <svg class="dag-edges" aria-hidden="true">
+    <svg class={`dag-edges ${props.settling() ? 'settling' : ''}`} aria-hidden="true">
       <defs>
-        <marker id="dag-arrow-blocking" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <marker id="dag-arrow-blocking" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#e3645b" />
         </marker>
-        <marker id="dag-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <marker id="dag-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#4d8a57" />
         </marker>
       </defs>
@@ -304,9 +322,107 @@ function EdgeLayer(props: { canvas: () => HTMLElement | undefined }) {
 export function DagView(props: { store: WorkloadStore }) {
   let canvasEl: HTMLDivElement | undefined
 
-  const toggle = (id: string): void => {
-    withFlip(canvasEl, () => props.store.toggleOpen(id))
+  // ── Card-size measurement ─────────────────────────────────────────────────
+  // One registry + one ResizeObserver; sizes feed the layout memo. offsetWidth/
+  // offsetHeight are transform-free, so in-flight FLIP transforms don't pollute.
+  const [sizes, setSizes] = createSignal<Map<string, Size>>(new Map())
+  const registry = new Map<string, HTMLElement>()
+  let ro: ResizeObserver | undefined
+
+  const readSizes = (): void => {
+    const cur = untrack(sizes)
+    let next: Map<string, Size> | null = null
+    for (const [key, el] of registry) {
+      if (!el.isConnected) continue
+      const w = el.offsetWidth
+      const h = el.offsetHeight
+      if (w === 0 && h === 0) continue
+      const prev = cur.get(key)
+      if (prev && Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1) continue
+      next ??= new Map(cur)
+      next.set(key, { w, h })
+    }
+    if (next) setSizes(next)
   }
+
+  const registerMeasure = (key: string, el: HTMLElement): void => {
+    registry.set(key, el)
+    ro?.observe(el)
+  }
+  const unregisterMeasure = (key: string): void => {
+    const el = registry.get(key)
+    if (el) ro?.unobserve(el)
+    registry.delete(key)
+    // Keep the last known size — it's a better estimate than title length
+    // if the node re-renders (collapse → re-expand).
+  }
+
+  onMount(() => {
+    ro = new ResizeObserver(() => readSizes())
+    for (const el of registry.values()) ro.observe(el)
+    onCleanup(() => ro?.disconnect())
+  })
+
+  // ── Viewport budget — grids wrap inside it so nodes stay on screen ──────
+  const [viewportW, setViewportW] = createSignal(
+    typeof window !== 'undefined' ? Math.max(320, window.innerWidth) : Infinity,
+  )
+  const measureViewport = (el: HTMLElement): void => {
+    // The scroll container's client width minus the canvas padding (24px×2).
+    setViewportW(Math.max(320, el.clientWidth - 48))
+  }
+  const scrollRef = (el: HTMLDivElement): void => {
+    measureViewport(el)
+    const vro = new ResizeObserver(() => measureViewport(el))
+    vro.observe(el)
+    onCleanup(() => vro.disconnect())
+  }
+
+  // ── Layout (recomputes when the visible set, edges, sizes, or viewport
+  //    change) ───────────────────────────────────────────────────────────────
+  const layout = createMemo<DagLayout>(() => {
+    const idx = props.store.index()
+    if (!idx) return EMPTY_LAYOUT
+    const t0 = performance.now()
+    const result = computeLayout(
+      idx,
+      props.store.openSet(),
+      props.store.showArchived(),
+      props.store.edges(),
+      sizes(),
+      viewportW(),
+    )
+    if (typeof window !== 'undefined') {
+      ;(window as unknown as { __dagLayoutMs?: number }).__dagLayoutMs =
+        performance.now() - t0
+    }
+    return result
+  })
+
+  // Playwright hook (read-only) — mirrors window.__trakStore.
+  if (typeof window !== 'undefined') {
+    ;(window as unknown as { __dagLayout?: unknown }).__dagLayout = layout
+  }
+
+  // ── Expand/collapse with FLIP ─────────────────────────────────────────────
+  const [settling, setSettling] = createSignal(false)
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
+
+  const toggle = (id: string): void => {
+    withFlip(canvasEl, () => {
+      props.store.toggleOpen(id)
+      // New cards/headers exist in the DOM now; measure them synchronously so
+      // the layout that FLIP inverts against is final.
+      readSizes()
+    })
+    setSettling(true)
+    clearTimeout(settleTimer)
+    settleTimer = setTimeout(() => setSettling(false), FLIP_DURATION_MS + 60)
+    // Settle re-measure: catch anything (fonts, wrapped chips) that resized
+    // after the burst window.
+    setTimeout(() => readSizes(), FLIP_DURATION_MS + 80)
+  }
+  onCleanup(() => clearTimeout(settleTimer))
 
   const hot = createMemo<Set<string> | null>(() => {
     const hn = props.store.hoverNode()
@@ -327,7 +443,15 @@ export function DagView(props: { store: WorkloadStore }) {
     return null
   })
 
-  const ctx: DagCtx = { store: props.store, toggle, hot, hotEdges }
+  const ctx: DagCtx = {
+    store: props.store,
+    toggle,
+    hot,
+    hotEdges,
+    layout,
+    registerMeasure,
+    unregisterMeasure,
+  }
 
   const roots = createMemo<DagNode[]>(() => {
     const idx = props.store.index()
@@ -363,10 +487,13 @@ export function DagView(props: { store: WorkloadStore }) {
           </div>
         }
       >
-        <div class="dag-scroll">
+        <div class="dag-scroll" ref={scrollRef}>
           <div class="dag-canvas" ref={canvasEl}>
-            <EdgeLayer canvas={() => canvasEl} />
-            <div class="dag-root-row">
+            <div
+              class="dag-root-row"
+              style={{ width: px(layout().rootSize.w), height: px(layout().rootSize.h) }}
+            >
+              <EdgeLayer settling={settling} />
               <For each={roots()}>{(n) => <NodeBox id={n.id} />}</For>
             </div>
           </div>
