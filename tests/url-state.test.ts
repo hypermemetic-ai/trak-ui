@@ -88,23 +88,44 @@ describe('serializeState', () => {
   })
 
   test('param order is deterministic: sel, open, hid, arch', () => {
-    const st: UrlState = { view: 'dag', sel: A, open: [B, C], hidden: [HID_AB], showArchived: true }
+    const st: UrlState = { view: 'dag', sel: A, open: [B, C], hidden: [HID_AB], showArchived: true, zoom: 1 }
     expect(serializeState(st)).toBe(`/?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
   })
 
   test('open joins with literal commas (UUIDs are URL-safe)', () => {
-    const st: UrlState = { view: 'dag', sel: null, open: [B, C], hidden: [], showArchived: false }
+    const st: UrlState = { view: 'dag', sel: null, open: [B, C], hidden: [], showArchived: false, zoom: 1 }
     expect(serializeState(st)).toBe(`/?open=${B},${C}`)
   })
 
   test('hidden edges write `->` as `~` (pasteable, no percent-encoding)', () => {
-    const st: UrlState = { view: 'dag', sel: null, open: [], hidden: [HID_AB, HID_CB], showArchived: false }
+    const st: UrlState = { view: 'dag', sel: null, open: [], hidden: [HID_AB, HID_CB], showArchived: false, zoom: 1 }
     expect(serializeState(st)).toBe(`/?hid=${A}~${B},${C}~${B}`)
+  })
+
+  test('?z= zoom round-trips; default (1) is never serialized', () => {
+    // Parse: clamped to [0.2, 2]; invalid values fall back to 1.
+    expect(parseLocation('/', 'z=0.5').zoom).toBe(0.5)
+    expect(parseLocation('/', 'z=0.05').zoom).toBe(0.2)
+    expect(parseLocation('/', 'z=9').zoom).toBe(2)
+    expect(parseLocation('/', 'z=1').zoom).toBe(1)
+    expect(parseLocation('/', 'z=banana').zoom).toBe(1)
+    expect(parseLocation('/', 'z=-1').zoom).toBe(1)
+    // Serialize: canonical 2-decimal form, last in param order, omitted at 1.
+    expect(serializeState({ ...defaultUrlState(), zoom: 0.5 })).toBe('/?z=0.5')
+    expect(serializeState({ ...defaultUrlState(), zoom: 1 })).toBe('/')
+    expect(serializeState({ ...defaultUrlState(), zoom: 0.666666 })).toBe('/?z=0.67')
+    expect(
+      serializeState({ ...defaultUrlState(), sel: A, showArchived: true, zoom: 1.25 }),
+    ).toBe(`/?sel=${A}&arch=1&z=1.25`)
+    // Round trip at a canonical value.
+    const st = { ...defaultUrlState(), zoom: 0.75 }
+    const [path, search] = serializeState(st).split('?')
+    expect(parseLocation(path!, search ?? '')).toEqual(st)
   })
 
   test('round trip: parse(serialize(s)) === s (both destinations)', () => {
     for (const view of ['dag', 'inbox'] as const) {
-      const st: UrlState = { view, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true }
+      const st: UrlState = { view, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 }
       const url = serializeState(st)
       const [path, search] = url.split('?')
       expect(parseLocation(path!, search ?? '')).toEqual(st)
@@ -113,7 +134,7 @@ describe('serializeState', () => {
 })
 
 describe('classifyTransition', () => {
-  const base: UrlState = { view: 'dag', sel: null, open: [], hidden: [], showArchived: false }
+  const base: UrlState = { view: 'dag', sel: null, open: [], hidden: [], showArchived: false, zoom: 1 }
 
   test('identical states do not touch history', () => {
     expect(classifyTransition(base, { ...base, open: [] })).toBe('none')
@@ -146,7 +167,14 @@ describe('classifyTransition', () => {
     expect(
       classifyTransition({ ...base, hidden: [HID_AB] }, { ...base, hidden: [] }),
     ).toBe('replace')
-    expect(classifyTransition(base, { ...base, showArchived: true })).toBe('replace')
+    expect(classifyTransition(base, { ...base, showArchived: true, zoom: 1 })).toBe('replace')
+  })
+
+  test('zoom changes replace (a viewing preference, not navigation)', () => {
+    expect(classifyTransition(base, { ...base, zoom: 0.5 })).toBe('replace')
+    expect(classifyTransition({ ...base, zoom: 0.5 }, base)).toBe('replace')
+    // …but an open change alongside still pushes.
+    expect(classifyTransition(base, { ...base, zoom: 0.5, open: [A] })).toBe('push')
   })
 
   test('open change dominates sel/hid changes', () => {
@@ -156,7 +184,7 @@ describe('classifyTransition', () => {
         sel: A,
         open: [A],
         hidden: [HID_AB],
-        showArchived: false,
+        showArchived: false, zoom: 1,
       }),
     ).toBe('push')
   })
