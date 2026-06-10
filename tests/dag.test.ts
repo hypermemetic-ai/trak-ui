@@ -18,6 +18,7 @@ import {
   ancestorsToReveal,
   statusClass,
   isMachineRequested,
+  isUrgent,
   type DagNode,
   type DagEdge,
 } from '../src/core/dag'
@@ -766,5 +767,15 @@ describe('presentation helpers', () => {
     expect(isMachineRequested({ machineRequest: true })).toBe(true)
     expect(isMachineRequested({ machineRequest: false })).toBe(false)
     expect(isMachineRequested({})).toBe(false)
+  })
+
+  test('isUrgent matches meta.priority "urgent" case-insensitively (TE-5)', () => {
+    expect(isUrgent({ priority: 'urgent' })).toBe(true)
+    expect(isUrgent({ priority: 'URGENT' })).toBe(true)
+    expect(isUrgent({ priority: ' Urgent ' })).toBe(true)
+    expect(isUrgent({ priority: '' })).toBe(false) // the backend clear
+    expect(isUrgent({ priority: 'high' })).toBe(false)
+    expect(isUrgent({ priority: null })).toBe(false)
+    expect(isUrgent({})).toBe(false)
   })
 })

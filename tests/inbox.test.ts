@@ -11,6 +11,8 @@ import {
   groupItemsUnder,
   pendingSubtreeOf,
   collectTags,
+  isUrgentPriority,
+  splitUrgent,
   shortId,
   shortDate,
   type AncestryNode,
@@ -198,6 +200,79 @@ describe('sortItems', () => {
     const before = items.map((i) => i.id)
     sortItems(items, 'newest')
     expect(items.map((i) => i.id)).toEqual(before)
+  })
+
+  test('urgent items sort first regardless of date, date order within tiers (TE-5)', () => {
+    const mixed = [
+      item({ id: 'old', createdAt: '2026-01-01T00:00:00Z' }),
+      item({ id: 'old-urgent', createdAt: '2026-01-02T00:00:00Z', priority: 'urgent' }),
+      item({ id: 'new', createdAt: '2026-06-01T00:00:00Z' }),
+      item({ id: 'new-urgent', createdAt: '2026-05-01T00:00:00Z', priority: 'URGENT' }),
+    ]
+    expect(sortItems(mixed, 'newest').map((i) => i.id)).toEqual([
+      'new-urgent',
+      'old-urgent',
+      'new',
+      'old',
+    ])
+    expect(sortItems(mixed, 'oldest').map((i) => i.id)).toEqual([
+      'old-urgent',
+      'new-urgent',
+      'old',
+      'new',
+    ])
+  })
+})
+
+// ─── urgent promotion (TE-5) ────────────────────────────────────────────────
+
+describe('isUrgentPriority', () => {
+  test('matches "urgent" case-insensitively, with whitespace tolerance', () => {
+    expect(isUrgentPriority('urgent')).toBe(true)
+    expect(isUrgentPriority('URGENT')).toBe(true)
+    expect(isUrgentPriority(' Urgent ')).toBe(true)
+  })
+
+  test('everything else reads as not urgent — including the backend clear ("")', () => {
+    expect(isUrgentPriority('')).toBe(false) // facet.update {priority: ""} = cleared
+    expect(isUrgentPriority('high')).toBe(false)
+    expect(isUrgentPriority('p0')).toBe(false)
+    expect(isUrgentPriority(null)).toBe(false)
+    expect(isUrgentPriority(undefined)).toBe(false)
+  })
+})
+
+describe('splitUrgent', () => {
+  test('extracts urgent items for the pinned section, preserving order in both halves', () => {
+    const items = [
+      item({ id: 'a' }),
+      item({ id: 'u1', priority: 'urgent' }),
+      item({ id: 'b', priority: 'high' }),
+      item({ id: 'u2', priority: 'Urgent' }),
+      item({ id: 'c' }),
+    ]
+    const { urgent, rest } = splitUrgent(items)
+    expect(urgent.map((i) => i.id)).toEqual(['u1', 'u2'])
+    expect(rest.map((i) => i.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('no urgent items: everything flows to rest', () => {
+    const items = [item({ id: 'a' }), item({ id: 'b' })]
+    const { urgent, rest } = splitUrgent(items)
+    expect(urgent).toHaveLength(0)
+    expect(rest).toHaveLength(2)
+  })
+
+  test('composes with groupItemsUnder: groups see only the rest', () => {
+    const items = [
+      item({ id: 'u', rootId: 'wl', ancestors: ['epicA', 'wl'], priority: 'urgent' }),
+      item({ id: 't', rootId: 'wl', ancestors: ['epicA', 'wl'] }),
+    ]
+    const { urgent, rest } = splitUrgent(items)
+    const groups = groupItemsUnder(rest, 'wl', () => 'EPIC A')
+    expect(urgent.map((i) => i.id)).toEqual(['u'])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['t'])
   })
 })
 
