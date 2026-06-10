@@ -77,6 +77,64 @@ body {
 }
 .dag-show-archived input { accent-color: #58a6ff; }
 
+/* Hidden-edges chip: count + per-edge unhide dropdown + restore-all. */
+.dag-hidden-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8b949e;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  padding: 2px 10px;
+}
+.dag-hidden-details { position: relative; }
+.dag-hidden-details summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.dag-hidden-details summary::-webkit-details-marker { display: none; }
+.dag-hidden-details summary:hover { color: #c9d1d9; }
+.dag-hidden-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -10px;
+  z-index: 30;
+  min-width: 220px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(1, 4, 9, 0.7);
+}
+.dag-hidden-item {
+  text-align: left;
+  background: none;
+  border: none;
+  color: #8b949e;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dag-hidden-item:hover { color: #c9d1d9; background: #21262d; }
+.dag-hidden-sep { color: #484f58; }
+.dag-hidden-restore {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  color: #58a6ff;
+  cursor: pointer;
+}
+.dag-hidden-restore:hover { text-decoration: underline; }
+
 .banner.error {
   padding: 8px 16px;
   background: #2d1b1b;
@@ -332,6 +390,18 @@ body {
 }
 .dag-layout-switch select:focus { outline: none; border-color: #58a6ff; }
 
+/* Explicit global tidy — the ONLY path to a full reshuffle in stable mode. */
+.dag-relayout {
+  background: #0d1117;
+  color: #8b949e;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.dag-relayout:hover { color: #c9d1d9; border-color: #484f58; }
+
 /* ─── Zones (lanes / waves / epic columns) ───────────────────────────────── */
 
 .dag-zone {
@@ -472,9 +542,15 @@ body {
 
 .dag-node:hover { border-color: #58a6ff; }
 .dag-node.selected { outline: 2px solid #58a6ff; outline-offset: 1px; }
-.dag-node.dim { opacity: 0.22; }
+/* Additive hover highlight: the hovered neighborhood gets a halo; nodes
+   outside it keep full opacity (the old dim-the-rest behavior is gone). */
+.dag-node.halo {
+  border-color: #58a6ff;
+  box-shadow:
+    0 0 0 1px rgba(88, 166, 255, 0.45),
+    0 0 14px rgba(88, 166, 255, 0.35);
+}
 .dag-node.archived { opacity: 0.45; filter: grayscale(0.5); }
-.dag-node.archived.dim { opacity: 0.15; }
 
 .dag-dot {
   flex: none;
@@ -579,8 +655,9 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   opacity: 0.55;
 }
 
+/* Hover brightens/thickens the edge itself — neighbors halo via .dag-node.halo;
+   every other edge keeps its resting style. */
 .dag-edge.hot .dag-edge-line { stroke-width: 2.6; opacity: 1; }
-.dag-edge.cold .dag-edge-line { opacity: 0.12; }
 
 /* ─── Side panel ─────────────────────────────────────────────────────────── */
 

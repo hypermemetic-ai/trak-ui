@@ -25,6 +25,10 @@ const NOTE_TEXT = 'session-fix smoke note — must post after banner re-login'
 // ─── helpers (same conventions as dag.spec.ts) ──────────────────────────────
 
 async function boot(page: Page, path = '/'): Promise<void> {
+  // Pin login to the legacy path (live trak is pre-cutover and rejects the
+  // idp's RS256 tokens) — the same network-layer abort oidc.spec flow A
+  // uses, deterministic whether or not a plexus-idp is running.
+  await page.route('**/oauth/token', (route) => route.abort('connectionrefused'))
   await page.goto(path)
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {

@@ -1,4 +1,4 @@
-import { createSignal, createMemo, createEffect, Show, onMount, onCleanup } from 'solid-js'
+import { createSignal, createMemo, createEffect, For, Show, onMount, onCleanup } from 'solid-js'
 import { connect, type TrakConnection } from './core/connection'
 import {
   loadAuth,
@@ -329,6 +329,45 @@ export function App() {
           </label>
           <Show when={store()!.edgesLoading()}>
             <span class="meta">loading edges…</span>
+          </Show>
+          {/* Click-hidden dependency edges: count chip + restore-all, with a
+              per-edge unhide dropdown. Persisted via ?hid=. */}
+          <Show when={store()!.hiddenEdges().length > 0}>
+            <span class="dag-hidden-chip">
+              <details class="dag-hidden-details">
+                <summary>
+                  {store()!.hiddenEdges().length} edge
+                  {store()!.hiddenEdges().length === 1 ? '' : 's'} hidden
+                </summary>
+                <div class="dag-hidden-menu">
+                  <For each={store()!.hiddenEdges()}>
+                    {(key) => {
+                      const [up, down] = key.split('->')
+                      const title = (id?: string): string =>
+                        (id && store()!.node(id)?.title) || id || '?'
+                      return (
+                        <button
+                          type="button"
+                          class="dag-hidden-item"
+                          title="unhide this edge"
+                          onClick={() => store()!.unhideEdge(key)}
+                        >
+                          {title(up).slice(0, 24)} → {title(down).slice(0, 24)}
+                        </button>
+                      )
+                    }}
+                  </For>
+                </div>
+              </details>
+              <span class="dag-hidden-sep">·</span>
+              <button
+                type="button"
+                class="dag-hidden-restore"
+                onClick={() => store()!.restoreHiddenEdges()}
+              >
+                restore
+              </button>
+            </span>
           </Show>
           {/* Subtle cutover observability: hover shows which path issued
               the session token (UT-W3). */}

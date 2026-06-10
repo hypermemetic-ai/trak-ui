@@ -1,10 +1,13 @@
-// DAG-LAB layout registry — eleven ways to read one execution DAG.
+// DAG-LAB layout registry — twelve ways to read one execution DAG.
 // trak parent plan: 1301605d-32c9-492d-8fa3-548b728b3b1a (DAG-LAB)
 //
-// Every mode is a pure function over the same store snapshot; the switcher
-// re-runs layout live and FLIP carries the cards to their new homes.
+// Every mode is a function over the same store snapshot; the switcher
+// re-runs layout live and FLIP carries the cards to their new homes. All
+// modes are pure except `stable`, which keeps a skeleton of previous
+// positions on purpose (stability needs memory — see core/stable-layout).
 
 import { computeLayout } from '../layout'
+import { stableCompute } from '../stable-layout'
 import type { LayoutInput, LayoutMode } from './types'
 import { computeRadial } from './radial'
 import { computeLanes } from './lanes'
@@ -20,9 +23,17 @@ export type { LayoutInput, LayoutMode } from './types'
 
 export const LAYOUT_MODES: LayoutMode[] = [
   {
+    id: 'stable',
+    name: 'stable ↓',
+    blurb:
+      'Anchored mermaid: expand inserts the new cluster locally below its parent; placed cards never reshuffle (use the re-layout button to tidy). [TE-1/stable]',
+    compute: stableCompute,
+  },
+  {
     id: 'dissolve',
     name: 'mermaid ↓',
-    blurb: 'Flat global dagre graph, top-down — the traditional mermaid look.',
+    blurb:
+      'Flat global dagre graph, top-down — the traditional mermaid look (full re-layout on every expand).',
     compute: (i: LayoutInput) =>
       computeLayout(i.index, i.open, i.showArchived, i.edges, i.sizes, i.viewportW, 'TB'),
   },
@@ -89,7 +100,7 @@ export const LAYOUT_MODES: LayoutMode[] = [
   },
 ]
 
-export const DEFAULT_LAYOUT_MODE = 'dissolve'
+export const DEFAULT_LAYOUT_MODE = 'stable'
 
 export function layoutMode(id: string): LayoutMode {
   return LAYOUT_MODES.find((m) => m.id === id) ?? LAYOUT_MODES[0]!

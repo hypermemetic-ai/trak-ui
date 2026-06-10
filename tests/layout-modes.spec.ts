@@ -1,4 +1,4 @@
-// DAG-LAB — cycle all eleven layout modes against live trak (READ-ONLY).
+// DAG-LAB — cycle all twelve layout modes against live trak (READ-ONLY).
 // trak parent plan: 1301605d-32c9-492d-8fa3-548b728b3b1a
 //
 // For each mode: switch live, assert every visible card got finite
@@ -12,6 +12,7 @@ const SHOTS = 'tests/screenshots'
 mkdirSync(SHOTS, { recursive: true })
 
 const MODES = [
+  'stable',
   'dissolve',
   'metro',
   'radial',
@@ -26,6 +27,10 @@ const MODES = [
 ]
 
 async function boot(page: Page): Promise<void> {
+  // Pin login to the legacy path (live trak is pre-cutover and rejects the
+  // idp's RS256 tokens) — the same network-layer abort oidc.spec flow A
+  // uses, deterministic whether or not a plexus-idp is running.
+  await page.route('**/oauth/token', (route) => route.abort('connectionrefused'))
   await page.goto('/')
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {
@@ -49,7 +54,7 @@ async function idByTitle(page: Page, prefix: string): Promise<string> {
   return id
 }
 
-test('DAG-LAB: all eleven modes lay out the live Workload', async ({ page }) => {
+test('DAG-LAB: all twelve modes lay out the live Workload', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (err) => errors.push(err.message))
 

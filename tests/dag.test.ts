@@ -15,6 +15,7 @@ import {
   neighborhood,
   incidentEdgeKeys,
   chainOf,
+  ancestorsToReveal,
   statusClass,
   isMachineRequested,
   type DagNode,
@@ -196,6 +197,30 @@ describe('ancestry', () => {
     expect(chainOf(idx, 'a1x').map((n) => n.id)).toEqual(['a', 'a1', 'a1x'])
     expect(chainOf(idx, 'a').map((n) => n.id)).toEqual(['a'])
     expect(chainOf(idx, 'nope')).toEqual([])
+  })
+
+  test('ancestorsToReveal: full chain when nothing is open, root-first', () => {
+    const idx = buildIndex(fixture(), ROOT)
+    expect(ancestorsToReveal(idx, new Set(), 'a1x')).toEqual(['a', 'a1'])
+  })
+
+  test('ancestorsToReveal: only the missing ancestors (additive)', () => {
+    const idx = buildIndex(fixture(), ROOT)
+    expect(ancestorsToReveal(idx, new Set(['a']), 'a1x')).toEqual(['a1'])
+    expect(ancestorsToReveal(idx, new Set(['a', 'a1']), 'a1x')).toEqual([])
+  })
+
+  test('ancestorsToReveal: top-level nodes and unknown ids need nothing', () => {
+    const idx = buildIndex(fixture(), ROOT)
+    expect(ancestorsToReveal(idx, new Set(), 'a')).toEqual([])
+    expect(ancestorsToReveal(idx, new Set(), 'nope')).toEqual([])
+  })
+
+  test('ancestorsToReveal never suggests the Workload root or self', () => {
+    const idx = buildIndex(fixture(), ROOT)
+    const out = ancestorsToReveal(idx, new Set(), 'a1x')
+    expect(out).not.toContain(ROOT)
+    expect(out).not.toContain('a1x')
   })
 })
 

@@ -43,6 +43,7 @@ import {
 } from '@core/dag'
 import { EMPTY_LAYOUT, type DagLayout, type Rect, type Size } from '@core/layout'
 import { LAYOUT_MODES, DEFAULT_LAYOUT_MODE, layoutMode } from '@core/layouts'
+import { resetStableLayout } from '@core/stable-layout'
 import { routeCross, roundedPath, polylineHitsRect, bezierRoute } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
 
@@ -50,7 +51,8 @@ interface DagCtx {
   store: WorkloadStore
   /** Expand/collapse with FLIP reflow animation. */
   toggle: (id: string) => void
-  /** Hover neighborhood (null = nothing hovered, nobody dims). */
+  /** Hover neighborhood (null = nothing hovered). Members get an additive
+   *  halo; everything else keeps full opacity — hover never dims. */
   hot: Accessor<Set<string> | null>
   hotEdges: Accessor<Set<string> | null>
   /** The computed global layout for everything visible. */
@@ -85,9 +87,11 @@ function NodeCard(props: { id: string }) {
     const f = n()
     return f ? isMachineRequested(f.meta) : false
   }
-  const dimmed = (): boolean => {
+  /** Additive hover highlight: in the hovered neighborhood -> halo.
+   *  Everything outside stays at full opacity (no dimming, ever). */
+  const halo = (): boolean => {
     const h = hot()
-    return h !== null && !h.has(props.id)
+    return h !== null && h.has(props.id)
   }
 
   const classes = (): string => {
@@ -97,7 +101,7 @@ function NodeCard(props: { id: string }) {
     if (isOpen()) parts.push('open')
     if (store.selected() === props.id) parts.push('selected')
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
-    if (dimmed()) parts.push('dim')
+    if (halo()) parts.push('halo')
     return parts.join(' ')
   }
 
@@ -120,7 +124,7 @@ function NodeCard(props: { id: string }) {
   onCleanup(() => {
     unregisterMeasure(measureKey)
     // A hovered card that unmounts (collapse) never fires mouseleave —
-    // clear the hover so the canvas doesn't stay dimmed.
+    // clear the hover so the halos don't stick.
     if (untrack(() => store.hoverNode()) === props.id) store.setHoverNode(null)
   })
 
@@ -222,7 +226,8 @@ interface EdgePath {
   key: string
   d: string
   kind: 'blocking' | 'satisfied' | 'containment'
-  /** Dep edges participate in hover highlighting; containment only dims. */
+  /** Dep edges participate in hover highlighting and click-to-hide;
+   *  containment edges are decoration. */
   dep: boolean
 }
 
@@ -297,10 +302,12 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     return out
   })
 
+  // Additive highlight only: hovered edges brighten/thicken, everything
+  // else keeps its resting style (no cold/dim state).
   const edgeClass = (p: EdgePath): string => {
     const parts = ['dag-edge', p.kind]
     const h = hotEdges()
-    if (h !== null) parts.push(p.dep && h.has(p.key) ? 'hot' : 'cold')
+    if (h !== null && p.dep && h.has(p.key)) parts.push('hot')
     return parts.join(' ')
   }
 
@@ -331,7 +338,15 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
               <path class="dag-edge-hit" d={p.d}
                 onMouseEnter={() => store.setHoverEdge(p.key)}
                 onMouseLeave={() => store.setHoverEdge(null)}
-              />
+                onClick={(e) => {
+                  e.stopPropagation()
+                  // The element unmounts on hide — mouseleave never fires.
+                  store.setHoverEdge(null)
+                  store.hideEdge(p.key)
+                }}
+              >
+                <title>click to hide this dependency edge</title>
+              </path>
             </Show>
             <path class="dag-edge-line" d={p.d} marker-end={markerFor(p)} />
           </g>
@@ -415,7 +430,12 @@ export function DagView(props: { store: WorkloadStore }) {
       DEFAULT_LAYOUT_MODE,
   )
 
+  // Bumped by the explicit re-layout button: the only path to a global
+  // reshuffle in stable mode (expand/collapse stay local).
+  const [layoutEpoch, setLayoutEpoch] = createSignal(0)
+
   const layout = createMemo<DagLayout>(() => {
+    layoutEpoch()
     const idx = props.store.index()
     if (!idx) return EMPTY_LAYOUT
     const t0 = performance.now()
@@ -482,6 +502,14 @@ export function DagView(props: { store: WorkloadStore }) {
   const collapseAll = (): void =>
     reflow(() => {
       for (const id of [...props.store.open()]) props.store.collapse(id)
+    })
+
+  // User-invoked global tidy: forget the stable skeleton and recompute
+  // from scratch (FLIP carries every card to its fresh home).
+  const relayout = (): void =>
+    reflow(() => {
+      resetStableLayout()
+      setLayoutEpoch((e) => e + 1)
     })
 
   const revealCard = (id: string): void => {
@@ -567,6 +595,14 @@ export function DagView(props: { store: WorkloadStore }) {
                 )}
               </For>
             </select>
+            <button
+              type="button"
+              class="dag-relayout"
+              title="re-run the global layout (stable mode never reshuffles on its own)"
+              onClick={relayout}
+            >
+              ⟲ re-layout
+            </button>
           </div>
           <Show when={props.store.open().length > 0}>
             <div class="dag-open-strip">

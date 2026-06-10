@@ -23,6 +23,10 @@ mkdirSync(SHOTS, { recursive: true })
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 async function boot(page: Page, path = '/'): Promise<void> {
+  // Pin login to the legacy path (live trak is pre-cutover and rejects the
+  // idp's RS256 tokens) — the same network-layer abort oidc.spec flow A
+  // uses, deterministic whether or not a plexus-idp is running.
+  await page.route('**/oauth/token', (route) => route.abort('connectionrefused'))
   await page.goto(path)
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {
@@ -114,10 +118,32 @@ test('flows 1-4: login lands on the DAG; dissolve expansion is recursive and col
   await page.screenshot({ path: `${SHOTS}/dag-flow1-login-dag.png` })
 
   // Flow 2 — expand ZERO-TO-100: its children DISSOLVE into the graph as
-  // cards, tied to the parent by containment edges; the layout reflows.
+  // cards, tied to the parent by containment edges. The stable layout only
+  // guarantees zero drift between EXPANDS — the background edge stream may
+  // still re-rank a cluster — so settle the edges before measuring.
   const z2h = await idByTitle(page, 'ZERO-TO-100')
   const te = await idByTitle(page, 'TRAK-EXEC')
-  const before = await card(page, te).boundingBox()
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const s = (window as any).__trakStore
+          return !s.edgesLoading() && s.edges().length > 0
+        }),
+      { timeout: 30000 },
+    )
+    .toBe(true)
+  await page.waitForTimeout(450) // any edge-driven cluster re-layout
+  // Layout-space position (boundingBox would smuggle in viewport shifts —
+  // the open strip appearing above the canvas pushes everything down).
+  const layoutPos = (id: string) =>
+    page.evaluate((nid) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const p = (window as any).__dagLayout().nodes.get(nid)
+      return p ? { x: p.rel.x, y: p.rel.y } : null
+    }, id)
+  const before = await layoutPos(te)
   await card(page, z2h).locator('.dag-kids').click()
 
   await expect(card(page, z2h).locator('.dag-kids')).toHaveClass(/open/)
@@ -131,11 +157,13 @@ test('flows 1-4: login lands on the DAG; dissolve expansion is recursive and col
   // Entry animation present on a freshly dissolved card.
   const anim = await card(page, kids[0]!).evaluate((el) => getComputedStyle(el).animationName)
   expect(anim).toContain('dag-pop')
-  // Reflow: a sibling card actually moved to make space.
+  // Stable layout: the children insert LOCALLY — an unrelated sibling card
+  // does NOT move (the old global-reshuffle behavior is gone).
   await page.waitForTimeout(450) // let the FLIP transition settle
-  const after = await card(page, te).boundingBox()
-  expect(after!.x !== before!.x || after!.y !== before!.y).toBe(true)
-  await page.mouse.move(0, 760) // un-hover so the shot shows no dimming
+  const after = await layoutPos(te)
+  expect(Math.abs(after!.x - before!.x)).toBeLessThan(1)
+  expect(Math.abs(after!.y - before!.y)).toBeLessThan(1)
+  await page.mouse.move(0, 760) // un-hover so the shot shows no halos
   await page.waitForTimeout(200)
   await page.screenshot({ path: `${SHOTS}/dag-flow2-expand-z2h.png` })
 
@@ -207,12 +235,16 @@ test('flow 5: depends_on edge renders across dissolved parents (CRED-SINK → UT
   // Both endpoints pending -> upstream not done -> blocking style.
   await expect(edge).toHaveClass(/blocking/)
 
-  // Hovering the upstream node highlights the dependency neighborhood:
-  // the downstream card stays hot, an unrelated card dims.
+  // Hovering the upstream node highlights the dependency neighborhood
+  // ADDITIVELY: the downstream card gets a halo, an unrelated card keeps
+  // its full opacity (nothing ever dims).
   await card(page, credSink).hover()
-  await expect(card(page, ut4)).not.toHaveClass(/dim/)
+  await expect(card(page, ut4)).toHaveClass(/halo/)
   const unrelated = await idByTitle(page, 'TRAK-EXEC')
-  await expect(card(page, unrelated)).toHaveClass(/dim/)
+  await expect(card(page, unrelated)).not.toHaveClass(/dim|halo/)
+  expect(
+    await card(page, unrelated).evaluate((el) => getComputedStyle(el).opacity),
+  ).toBe('1')
   await page.waitForTimeout(350)
   await page.screenshot({ path: `${SHOTS}/dag-flow5-cross-box-edge.png` })
 })

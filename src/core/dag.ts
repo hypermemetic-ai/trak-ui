@@ -183,7 +183,8 @@ export function visibleEdges(
 /**
  * Dependency neighborhood of a node: the node itself plus every visible
  * node it shares a rendered depends_on edge with (either direction).
- * Used for hover highlighting — everything else dims.
+ * Used for hover highlighting — members get a halo, everything else keeps
+ * its full opacity (highlight is additive, never dimming).
  */
 export function neighborhood(edges: readonly VisibleEdge[], id: string): Set<string> {
   const out = new Set<string>([id])
@@ -201,6 +202,31 @@ export function incidentEdgeKeys(edges: readonly VisibleEdge[], id: string): Set
     if (e.upstreamId === id || e.downstreamId === id) out.add(e.key)
   }
   return out
+}
+
+/**
+ * The ancestors that must join `open` for `id` to be visible: every proper
+ * ancestor inside the workload subtree (root excluded) that is not already
+ * open, in root-first order — appending them to the open list reveals the
+ * containment chain top-down. Additive only: never suggests collapsing.
+ * Returns [] for unknown ids and for nodes whose chain is fully open.
+ * Cycle-safe.
+ */
+export function ancestorsToReveal(
+  index: DagIndex,
+  open: ReadonlySet<string>,
+  id: string,
+): string[] {
+  if (!index.byId.has(id)) return []
+  const chain: string[] = []
+  const seen = new Set<string>([id])
+  let pid = index.byId.get(id)!.parentId
+  while (pid && pid !== index.rootId && !seen.has(pid) && index.byId.has(pid)) {
+    seen.add(pid)
+    chain.push(pid)
+    pid = index.byId.get(pid)!.parentId
+  }
+  return chain.reverse().filter((a) => !open.has(a))
 }
 
 /**

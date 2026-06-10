@@ -11,12 +11,15 @@
 //   ?open=<id,id,...>        expanded node set, comma-joined, order = the
 //                            order boxes were opened (push: expansion is
 //                            navigation into a working set)
+//   ?hid=<up~down,...>       hidden depends_on edges; each entry is an edge
+//                            key with `->` written as `~` so the deep link
+//                            stays human-pasteable (replace)
 //   ?arch=1                  show archived nodes (dimmed) (replace)
 //
 // Design notes:
 //  * Defaults are NEVER serialized — the default state round-trips to "/".
-//  * Param order is deterministic: sel, open, arch. Stable strings let tests
-//    do string equality on URLs.
+//  * Param order is deterministic: sel, open, hid, arch. Stable strings let
+//    tests do string equality on URLs.
 //  * UUIDs are URL-safe, so the open list is joined with literal commas
 //    (never percent-encoded) to keep deep links human-pasteable.
 //  * Legacy v2 routes (/inbox, /b/<id>) and v1 queries (?scope&view&focal)
@@ -27,12 +30,14 @@ export interface UrlState {
   sel: string | null
   /** Expanded node ids, in the order they were opened. */
   open: string[]
+  /** Hidden depends_on edge keys (`up->down`), in the order hidden. */
+  hidden: string[]
   /** Reveal archived nodes/subtrees (dimmed). */
   showArchived: boolean
 }
 
 export function defaultUrlState(): UrlState {
-  return { sel: null, open: [], showArchived: false }
+  return { sel: null, open: [], hidden: [], showArchived: false }
 }
 
 /**
@@ -91,6 +96,19 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
     }
   }
 
+  const rawHid = params.get('hid')
+  if (rawHid !== null && rawHid.length > 0) {
+    const seen = new Set<string>()
+    for (const entry of rawHid.split(',')) {
+      const [up, down] = entry.trim().split('~')
+      if (!up || !down) continue
+      const key = `${up}->${down}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      state.hidden.push(key)
+    }
+  }
+
   if (params.get('arch') === '1') state.showArchived = true
 
   return state
@@ -98,7 +116,7 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
- * order (sel, open, arch). Defaults are omitted; the default state
+ * order (sel, open, hid, arch). Defaults are omitted; the default state
  * serializes to "/".
  */
 export function serializeState(state: UrlState): string {
@@ -109,6 +127,10 @@ export function serializeState(state: UrlState): string {
   if (state.open.length > 0) {
     // UUIDs are URL-safe; join with literal commas for pasteable links.
     parts.push(`open=${state.open.map(encodeURIComponent).join(',')}`)
+  }
+  if (state.hidden.length > 0) {
+    // Edge keys are `up->down`; `~` keeps the arrow out of percent-encoding.
+    parts.push(`hid=${state.hidden.map((k) => k.replace('->', '~')).join(',')}`)
   }
   if (state.showArchived) {
     parts.push('arch=1')
@@ -125,16 +147,20 @@ export type Transition = 'push' | 'replace' | 'none'
  * of the single-view app — the back button walks the expansion history.
  *   * Identical -> none
  *   * open set changed -> push
- *   * sel / arch only -> replace (selection is a preference, not navigation)
+ *   * sel / hid / arch only -> replace (selection and edge-hiding are
+ *     preferences, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const openChanged =
     prev.open.length !== next.open.length ||
     prev.open.some((id, i) => next.open[i] !== id)
+  const hiddenChanged =
+    prev.hidden.length !== next.hidden.length ||
+    prev.hidden.some((k, i) => next.hidden[i] !== k)
   const selChanged = prev.sel !== next.sel
   const archChanged = prev.showArchived !== next.showArchived
 
-  if (!openChanged && !selChanged && !archChanged) return 'none'
+  if (!openChanged && !hiddenChanged && !selChanged && !archChanged) return 'none'
   if (openChanged) return 'push'
   return 'replace'
 }

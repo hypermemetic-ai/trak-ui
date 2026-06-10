@@ -21,7 +21,7 @@
 //   * No polling: a manual refresh re-runs the bulk load.
 //
 // URL sync: hydrates from window.location on construction, writes back via
-// pushState (open-set changes = navigation) / replaceState (sel, arch); a
+// pushState (open-set changes = navigation) / replaceState (sel, hid, arch); a
 // suppress flag guards the popstate -> store -> pushState loop. Carried
 // over from the pre-dag scope-store machinery.
 
@@ -44,6 +44,7 @@ import {
   visibleEdges,
   pruneOpen,
   chainOf,
+  ancestorsToReveal,
   type DagNode,
   type DagEdge,
   type DagIndex,
@@ -75,13 +76,15 @@ export interface WorkloadStore {
   edges: Accessor<DagEdge[]>
   /** Ids visible on the canvas given open + archived filter. */
   visible: Accessor<Set<string>>
-  /** depends_on edges with both endpoints visible. */
+  /** depends_on edges with both endpoints visible, minus hidden ones. */
   shownEdges: Accessor<VisibleEdge[]>
 
   open: Accessor<string[]>
   openSet: Accessor<Set<string>>
   selected: Accessor<string | null>
   showArchived: Accessor<boolean>
+  /** Edge keys (`up->down`) the user clicked away, in hide order. */
+  hiddenEdges: Accessor<string[]>
   noteCounts: Accessor<Map<string, number>>
 
   /** Hover state for dependency-neighborhood highlighting. */
@@ -92,6 +95,12 @@ export interface WorkloadStore {
 
   setSelected: (id: string | null) => void
   setShowArchived: (v: boolean) => void
+  /** Hide a rendered depends_on edge (persisted via ?hid=). */
+  hideEdge: (key: string) => void
+  /** Bring one hidden edge back. */
+  unhideEdge: (key: string) => void
+  /** Bring every hidden edge back. */
+  restoreHiddenEdges: () => void
   /** Expand a node's children in place (no-op if already open). */
   expand: (id: string) => void
   /** Collapse a box (and any boxes nested inside it). */
@@ -168,6 +177,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [open, setOpen] = createSignal<string[]>(initial.open)
   const [selected, setSelected] = createSignal<string | null>(initial.sel)
   const [showArchived, setShowArchived] = createSignal(initial.showArchived)
+  const [hiddenEdges, setHiddenEdges] = createSignal<string[]>(initial.hidden)
   const [noteCounts, setNoteCounts] = createSignal<Map<string, number>>(new Map())
   const [hoverNode, setHoverNode] = createSignal<string | null>(null)
   const [hoverEdge, setHoverEdge] = createSignal<string | null>(null)
@@ -186,11 +196,28 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     return visibleIds(idx, openSet(), showArchived())
   })
 
+  const hiddenSet = createMemo(() => new Set(hiddenEdges()))
+
   const shownEdges = createMemo<VisibleEdge[]>(() => {
     const idx = index()
     if (!idx) return []
-    return visibleEdges(idx, edges(), visible())
+    const hid = hiddenSet()
+    return visibleEdges(idx, edges(), visible()).filter((e) => !hid.has(e.key))
   })
+
+  // ── Hidden edges (click an edge to hide it; ?hid= persists) ─────────────
+  // Hiding affects RENDERING only — the layout still ranks with the full
+  // edge set, so hiding an edge never reshuffles the graph.
+  const hideEdge = (key: string): void => {
+    if (untrack(hiddenSet).has(key)) return
+    setHiddenEdges([...untrack(hiddenEdges), key])
+  }
+  const unhideEdge = (key: string): void => {
+    setHiddenEdges(untrack(hiddenEdges).filter((k) => k !== key))
+  }
+  const restoreHiddenEdges = (): void => {
+    setHiddenEdges([])
+  }
 
   // ── Root discovery + bulk load ───────────────────────────────────────────
 
@@ -329,6 +356,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const currentUrlState = (): UrlState => ({
     sel: selected(),
     open: open(),
+    hidden: hiddenEdges(),
     showArchived: showArchived(),
   })
 
@@ -366,6 +394,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     batch(() => {
       setSelected(next.sel)
       setOpen(next.open)
+      setHiddenEdges(next.hidden)
       setShowArchived(next.showArchived)
     })
     queueMicrotask(() => {
@@ -376,6 +405,25 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   function hydrateFromLocation(pathname: string, search: string): void {
     applyUrlState(parseLocation(pathname, search))
   }
+
+  // ── Selection reveals its containment chain ──────────────────────────────
+  // Selecting a node whose ancestors are collapsed (deep links, popstate)
+  // auto-expands the path up to Workload — additive only, nothing ever
+  // collapses. Guarded per selection so collapsing an ancestor of the
+  // current selection doesn't fight the user.
+  let lastRevealedSel: string | null = null
+  createEffect(() => {
+    const idx = index()
+    const sel = selected()
+    if (!idx || !sel || sel === lastRevealedSel) return
+    // The index exists before the bulk load lands (rootId set, facets
+    // empty) — don't latch the guard until the selection resolves, so the
+    // reveal still fires once the tree is actually here.
+    if (!idx.byId.has(sel)) return
+    lastRevealedSel = sel
+    const add = ancestorsToReveal(idx, untrack(openSet), sel)
+    if (add.length > 0) setOpen([...untrack(open), ...add])
+  })
 
   // ── Expansion ────────────────────────────────────────────────────────────
   const expand = (id: string): void => {
@@ -485,6 +533,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     openSet,
     selected,
     showArchived,
+    hiddenEdges,
     noteCounts,
     hoverNode,
     hoverEdge,
@@ -492,6 +541,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     setHoverEdge,
     setSelected,
     setShowArchived,
+    hideEdge,
+    unhideEdge,
+    restoreHiddenEdges,
     expand,
     collapse,
     toggleOpen,
