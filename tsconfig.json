@@ -12,11 +12,10 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "lib": ["ESNext", "DOM"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "baseUrl": ".",
     "paths": {
       "@core/*": ["./src/core/*"],
-      "@canvas/*": ["./src/canvas/*"],
       "@trak/*": ["./src/lib/trak/*"]
     }
   },

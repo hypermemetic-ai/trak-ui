@@ -7,6 +7,7 @@
     "build": "bun run codegen && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:unit": "bun test .test.ts",
     "test:visual": "playwright test"
   },
   "devDependencies": {
@@ -23,12 +24,9 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "graphology": "^0.26.0",
-    "graphology-layout-forceatlas2": "^0.10.1",
     "markdown-it": "^14.1.1",
     "markdown-it-task-lists": "^2.1.1",
     "mermaid": "^11.15.0",
-    "sigma": "^3.0.3",
     "solid-js": "^1.9.12",
     "ws": "^8.20.0"
   }
