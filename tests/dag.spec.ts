@@ -1,11 +1,13 @@
 // Playwright suite for the single-view Workload execution DAG.
 //
-// Covers the eight acceptance flows of the dag-ui rebuild (TE-1):
+// Covers the eight acceptance flows of the dag-ui rebuild (TE-1), updated
+// for the flat dissolve layout (expansion melts a facet's boundary and its
+// children join the global mermaid-style graph):
 //   1. login → DAG with Workload's children as top-level, status-colored nodes
-//   2. expand ZERO-TO-100 → children appear inside a bounded box, layout reflows
-//   3. expand a child within it → recursive nesting (boxes within boxes)
-//   4. close the outer box → collapses back to a card
-//   5. cross-box depends_on edge (PARITY's CRED-SINK → USERS-TENANTS' UT-4)
+//   2. expand ZERO-TO-100 → children dissolve into the graph, layout reflows
+//   3. expand a child within it → grandchildren join too (recursive)
+//   4. collapse the outer parent → the whole subtree folds back into it
+//   5. cross-parent depends_on edge (PARITY's CRED-SINK → USERS-TENANTS' UT-4)
 //   6. click a node body → side panel with markdown
 //   7. smoke lifecycle: note + machine-request + archive through the REAL UI
 //   8. deep link (?sel + ?open) restores the exact working set
@@ -48,7 +50,18 @@ async function idByTitle(page: Page, prefix: string): Promise<string> {
 }
 
 const card = (page: Page, id: string) => page.locator(`.dag-node[data-node-id="${id}"]`)
-const box = (page: Page, id: string) => page.locator(`.dag-box[data-box-id="${id}"]`)
+
+/** Ids of the visible direct children of a node (dissolved into the graph). */
+async function childIds(page: Page, id: string): Promise<string[]> {
+  return page.evaluate((pid) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (window as any).__trakStore
+    const idx = store.index()
+    const out: string[] = []
+    for (const n of idx.byId.values()) if (n.parentId === pid) out.push(n.id)
+    return out.filter((cid) => store.visible().has(cid))
+  }, id)
+}
 
 /** Node-side RPC client (same transport the app uses, over the Node ws). */
 async function rpcClients() {
@@ -77,7 +90,7 @@ async function rpcClients() {
 
 // ─── flows 1–4: tree, boxes, reflow ─────────────────────────────────────────
 
-test('flows 1-4: login lands on the DAG; boxed expansion is recursive and collapsible', async ({
+test('flows 1-4: login lands on the DAG; dissolve expansion is recursive and collapsible', async ({
   page,
 }) => {
   page.on('pageerror', (err) => console.log('[browser/error]', err.message))
@@ -100,62 +113,66 @@ test('flows 1-4: login lands on the DAG; boxed expansion is recursive and collap
   await expect(card(page, rootId)).toHaveCount(0)
   await page.screenshot({ path: `${SHOTS}/dag-flow1-login-dag.png` })
 
-  // Flow 2 — expand ZERO-TO-100: children render INSIDE a bounded box and
-  // the surrounding layout reflows (siblings move).
+  // Flow 2 — expand ZERO-TO-100: its children DISSOLVE into the graph as
+  // cards, tied to the parent by containment edges; the layout reflows.
   const z2h = await idByTitle(page, 'ZERO-TO-100')
   const te = await idByTitle(page, 'TRAK-EXEC')
   const before = await card(page, te).boundingBox()
   await card(page, z2h).locator('.dag-kids').click()
 
-  const z2hBox = box(page, z2h)
-  await expect(z2hBox).toBeVisible()
-  // The box's header is the parent node itself.
-  await expect(z2hBox.locator('.dag-box-header .dag-node.in-header')).toContainText(
-    'ZERO-TO-100',
-  )
-  expect(await z2hBox.locator('.dag-box-children > .dag-node').count()).toBeGreaterThan(
-    3,
-  )
-  // Entry animation present on the box.
-  const anim = await z2hBox.evaluate((el) => getComputedStyle(el).animationName)
+  await expect(card(page, z2h).locator('.dag-kids')).toHaveClass(/open/)
+  const kids = await childIds(page, z2h)
+  expect(kids.length).toBeGreaterThan(3)
+  for (const kid of kids) await expect(card(page, kid)).toBeVisible()
+  // At least one containment edge ties the parent to a child.
+  expect(
+    await page.locator(`[data-edge-key^="contain:${z2h}->"]`).count(),
+  ).toBeGreaterThan(0)
+  // Entry animation present on a freshly dissolved card.
+  const anim = await card(page, kids[0]!).evaluate((el) => getComputedStyle(el).animationName)
   expect(anim).toContain('dag-pop')
   // Reflow: a sibling card actually moved to make space.
   await page.waitForTimeout(450) // let the FLIP transition settle
   const after = await card(page, te).boundingBox()
   expect(after!.x !== before!.x || after!.y !== before!.y).toBe(true)
-  await page.mouse.move(0, 500) // un-hover so the shot shows no dimming
+  await page.mouse.move(0, 760) // un-hover so the shot shows no dimming
   await page.waitForTimeout(200)
   await page.screenshot({ path: `${SHOTS}/dag-flow2-expand-z2h.png` })
 
-  // Flow 3 — expand UMB inside the ZERO-TO-100 box: boxes within boxes.
+  // Flow 3 — expand UMB inside the dissolved ZERO-TO-100: grandchildren
+  // join the graph too (recursive dissolve).
   const umb = await idByTitle(page, 'UMB')
   await card(page, umb).locator('.dag-kids').click()
-  await expect(box(page, umb)).toBeVisible()
-  // Nested: the UMB box lives inside the ZERO-TO-100 box.
-  await expect(z2hBox.locator(`.dag-box[data-box-id="${umb}"]`)).toBeVisible()
+  await expect(card(page, umb).locator('.dag-kids')).toHaveClass(/open/)
+  const grandkids = await childIds(page, umb)
+  expect(grandkids.length).toBeGreaterThan(0)
+  await expect(card(page, grandkids[0]!)).toBeVisible()
+  // The open strip tracks both dissolved parents.
+  await expect(page.locator('.dag-open-strip .dag-open-chip')).toHaveCount(2)
   await page.waitForTimeout(450)
-  await page.mouse.move(0, 500)
+  await page.mouse.move(0, 760)
   await page.waitForTimeout(200)
-  await page.screenshot({ path: `${SHOTS}/dag-flow3-nested-boxes.png` })
+  await page.screenshot({ path: `${SHOTS}/dag-flow3-nested-dissolve.png` })
   // URL carries the expansion state.
   expect(new URL(page.url()).searchParams.get('open')).toBe(`${z2h},${umb}`)
 
-  // Flow 4 — closing the OUTER box collapses everything inside it.
-  await z2hBox.locator('> .dag-box-header > .dag-box-close').click()
-  await expect(box(page, z2h)).toHaveCount(0)
-  await expect(box(page, umb)).toHaveCount(0)
+  // Flow 4 — collapsing the OUTER parent folds the whole subtree back in.
+  await card(page, z2h).locator('.dag-kids').click()
+  await expect(card(page, kids[0]!)).toHaveCount(0)
+  await expect(card(page, grandkids[0]!)).toHaveCount(0)
   await expect(card(page, z2h)).toBeVisible() // back to a collapsed card
-  // The nested box does NOT linger in the URL.
+  await expect(card(page, z2h).locator('.dag-kids')).not.toHaveClass(/open/)
+  // The nested expansion does NOT linger in the URL.
   expect(new URL(page.url()).searchParams.get('open')).toBeNull()
   await page.waitForTimeout(450)
-  await page.mouse.move(0, 500)
+  await page.mouse.move(0, 760)
   await page.waitForTimeout(200)
   await page.screenshot({ path: `${SHOTS}/dag-flow4-collapsed.png` })
 })
 
 // ─── flow 5: cross-box depends_on edge ──────────────────────────────────────
 
-test('flow 5: depends_on edge renders across box boundaries (CRED-SINK → UT-4)', async ({
+test('flow 5: depends_on edge renders across dissolved parents (CRED-SINK → UT-4)', async ({
   page,
 }) => {
   await boot(page)
@@ -169,11 +186,11 @@ test('flow 5: depends_on edge renders across box boundaries (CRED-SINK → UT-4)
     return
   }
 
-  // Open both feature boxes so CRED-SINK and UT-4 are visible.
+  // Dissolve both feature epics so CRED-SINK and UT-4 are visible.
   await card(page, parity).locator('.dag-kids').click()
-  await expect(box(page, parity)).toBeVisible()
+  await expect(card(page, parity).locator('.dag-kids')).toHaveClass(/open/)
   await card(page, usersTenants).locator('.dag-kids').click()
-  await expect(box(page, usersTenants)).toBeVisible()
+  await expect(card(page, usersTenants).locator('.dag-kids')).toHaveClass(/open/)
 
   try {
     credSink = await idByTitle(page, 'CRED-SINK —')
@@ -365,9 +382,12 @@ test('flow 8: ?sel + ?open deep link reproduces the exact working set', async ({
   await page.goto(`/?sel=${te}&open=${z2h},${umb}`)
   await page.waitForSelector('.dag-node', { timeout: 30000 })
 
-  // Expansion state restored — nested boxes reopen exactly.
-  await expect(box(page, z2h)).toBeVisible()
-  await expect(box(page, z2h).locator(`.dag-box[data-box-id="${umb}"]`)).toBeVisible()
+  // Expansion state restored — both parents re-dissolve exactly.
+  await expect(card(page, z2h).locator('.dag-kids')).toHaveClass(/open/)
+  await expect(card(page, umb).locator('.dag-kids')).toHaveClass(/open/)
+  const restored = await childIds(page, umb)
+  expect(restored.length).toBeGreaterThan(0)
+  await expect(card(page, restored[0]!)).toBeVisible()
   // Selection restored — panel open on TRAK-EXEC, node highlighted.
   await expect(page.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
   await expect(card(page, te)).toHaveClass(/selected/)

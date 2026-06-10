@@ -1,12 +1,16 @@
 // Playwright suite for the mermaid-style layered layout (TE-1 follow-up).
 //
-// Five flows against live trak (READ-ONLY — no writes here):
+// Five flows against live trak (READ-ONLY — no writes here), for the flat
+// dissolve layout (one global mermaid-style dagre graph):
 //   1. Workload top level — feature epics laid out by the engine
-//   2. PARITY expanded + USERS-TENANTS ranked TB; no edge crosses a card
-//   3. PARITY + USERS-TENANTS expanded — cross-box blocking edges route
-//      around boxes, red-dashed, arrowheads on
-//   4. deep nesting (TRAK-EXEC → SYMBIOTE) — recursive boxes size correctly
-//   5. zero-dep-edge container (MACROS-DX) floats via the skyline pack
+//   2. PARITY + USERS-TENANTS dissolved; dep edges ranked TB; no edge
+//      crosses a card
+//   3. cross-parent blocking edges (CRED-SINK/AUTH-POSTURE-IR → UT-4) are
+//      engine-ranked dagre edges, red-dashed, arrowheads on
+//   4. recursive dissolve (TRAK-EXEC → SYMBIOTE) — grandchildren join the
+//      graph below their parents, no overlaps
+//   5. zero-dep children (SYMBIOTE's) chain into a narrow grid, not one
+//      endless rank row
 //
 // Assumes vite on :3300 and trak live on :44107 (playwright.config.ts).
 
@@ -45,11 +49,10 @@ async function idByTitle(page: Page, prefix: string): Promise<string> {
 }
 
 const card = (page: Page, id: string) => page.locator(`.dag-node[data-node-id="${id}"]`)
-const box = (page: Page, id: string) => page.locator(`.dag-box[data-box-id="${id}"]`)
 
 async function expand(page: Page, id: string): Promise<void> {
   await card(page, id).locator('.dag-kids').click()
-  await expect(box(page, id)).toBeVisible()
+  await expect(card(page, id).locator('.dag-kids')).toHaveClass(/open/)
   await page.waitForTimeout(450) // FLIP settle
 }
 
@@ -72,7 +75,7 @@ async function assertNoEdgeThroughCards(page: Page): Promise<void> {
     )
     for (const line of document.querySelectorAll<SVGPathElement>('.dag-edge-line')) {
       const g = line.closest('[data-edge-key]') as SVGGElement | null
-      const key = g?.getAttribute('data-edge-key') ?? ''
+      const key = (g?.getAttribute('data-edge-key') ?? '').replace(/^contain:/, '')
       const [up, down] = key.split('->')
       const len = line.getTotalLength()
       if (!Number.isFinite(len) || len === 0) continue
@@ -176,6 +179,7 @@ test('flow 2: PARITY expanded; USERS-TENANTS dep edges ranked TB; no edge crosse
     const out: string[] = []
     for (const g of document.querySelectorAll<SVGGElement>('[data-edge-key]')) {
       const key = g.getAttribute('data-edge-key')!
+      if (key.startsWith('contain:')) continue // dep edges only
       const [up, down] = key.split('->')
       if (parentOf(up!) !== utId || parentOf(down!) !== utId) continue
       const upEl = document.querySelector(`.dag-node[data-node-id="${up}"]`)
@@ -195,7 +199,7 @@ test('flow 2: PARITY expanded; USERS-TENANTS dep edges ranked TB; no edge crosse
 
 // ─── flow 3: cross-box edges route around boxes ─────────────────────────────
 
-test('flow 3: cross-box blocking edges (CRED-SINK/AUTH-POSTURE-IR → UT-4) route around cards', async ({
+test('flow 3: cross-parent blocking edges (CRED-SINK/AUTH-POSTURE-IR → UT-4) are engine-ranked', async ({
   page,
 }) => {
   await boot(page)
@@ -225,39 +229,34 @@ test('flow 3: cross-box blocking edges (CRED-SINK/AUTH-POSTURE-IR → UT-4) rout
 
 // ─── flow 4: deep nesting ───────────────────────────────────────────────────
 
-test('flow 4: TRAK-EXEC → SYMBIOTE — recursive boxes size bottom-up', async ({ page }) => {
+test('flow 4: TRAK-EXEC → SYMBIOTE — recursive dissolve ranks grandchildren below', async ({ page }) => {
   await boot(page)
   const te = await idByTitle(page, 'TRAK-EXEC')
   await expand(page, te)
   const sym = await idByTitle(page, 'SYMBIOTE')
   await expand(page, sym)
 
-  // The SYMBIOTE box nests inside the TRAK-EXEC box, geometrically contained.
-  await expect(box(page, te).locator(`.dag-box[data-box-id="${sym}"]`)).toBeVisible()
-  const contained = await page.evaluate(
-    ([teId, symId]) => {
-      const outer = document.querySelector(`.dag-box[data-box-id="${teId}"]`)!.getBoundingClientRect()
-      const inner = document.querySelector(`.dag-box[data-box-id="${symId}"]`)!.getBoundingClientRect()
-      return (
-        inner.left >= outer.left &&
-        inner.right <= outer.right + 1 &&
-        inner.top >= outer.top &&
-        inner.bottom <= outer.bottom + 1
-      )
-    },
-    [te, sym],
-  )
-  expect(contained).toBe(true)
+  // SYMBIOTE's children joined the graph, strictly below the SYMBIOTE card.
+  const symRect = (await card(page, sym).boundingBox())!
+  const symKids = await page.evaluate((symId) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (window as any).__trakStore
+    const idx = store.index()
+    const out: string[] = []
+    for (const n of idx.byId.values()) if (n.parentId === symId) out.push(n.id)
+    return out.filter((id) => store.visible().has(id))
+  }, sym)
+  expect(symKids.length).toBeGreaterThanOrEqual(4)
+  for (const kid of symKids) {
+    const r = (await card(page, kid).boundingBox())!
+    expect(r.y).toBeGreaterThan(symRect.y + symRect.height - 1)
+  }
 
-  // No overlapping siblings inside TRAK-EXEC (dagre placed 19 children).
-  const overlapping = await page.evaluate((teId) => {
-    const els = [
-      ...document.querySelectorAll<HTMLElement>(
-        `.dag-box[data-box-id="${teId}"] > .dag-box-children > .dag-node, ` +
-          `.dag-box[data-box-id="${teId}"] > .dag-box-children > .dag-box`,
-      ),
-    ]
-    const rs = els.map((el) => el.getBoundingClientRect())
+  // No two visible cards overlap anywhere in the graph.
+  const overlapping = await page.evaluate(() => {
+    const rs = [...document.querySelectorAll('.dag-node[data-node-id]')].map((el) =>
+      el.getBoundingClientRect(),
+    )
     let n = 0
     for (let i = 0; i < rs.length; i++)
       for (let j = i + 1; j < rs.length; j++) {
@@ -266,56 +265,52 @@ test('flow 4: TRAK-EXEC → SYMBIOTE — recursive boxes size bottom-up', async 
         if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) n++
       }
     return n
-  }, te)
+  })
   expect(overlapping).toBe(0)
   await unhover(page)
-  await page.screenshot({ path: `${SHOTS}/layout-flow4-deep-nesting.png`, fullPage: true })
+  await page.screenshot({ path: `${SHOTS}/layout-flow4-deep-dissolve.png` })
 })
 
-// ─── flow 5: floating pack fallback ─────────────────────────────────────────
+// ─── flow 5: loose children chain into a narrow grid ───────────────────────
 
-test('flow 5: MACROS-DX (zero internal dep edges) floats via the pack fallback', async ({ page }) => {
+test('flow 5: SYMBIOTE (zero dep edges among children) grids via chains', async ({ page }) => {
   await boot(page)
-  const arb = await idByTitle(page, 'ARB-CHILD')
-  await expand(page, arb)
-  const mdx = await idByTitle(page, 'MACROS-DX —')
-  await expand(page, mdx)
+  const te = await idByTitle(page, 'TRAK-EXEC')
+  await expand(page, te)
+  const sym = await idByTitle(page, 'SYMBIOTE')
+  await expand(page, sym)
+  // Edges may still be streaming; settle.
+  await page.waitForTimeout(800)
 
-  const facts = await page.evaluate((mdxId) => {
+  const facts = await page.evaluate((symId) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const w = window as any
     const store = w.__trakStore
     const lay = w.__dagLayout()
     const idx = store.index()
     const kids: string[] = []
-    for (const n of idx.byId.values()) if (n.parentId === mdxId) kids.push(n.id)
+    for (const n of idx.byId.values()) if (n.parentId === symId) kids.push(n.id)
     const kidSet = new Set(kids)
-    // Internal dep edges among MACROS-DX children (from the full edge list).
-    const internal = store
+    // Dep edges touching any SYMBIOTE child (in the full edge list).
+    const touching = store
       .edges()
       .filter(
         (e: { fromId: string; toId: string; kind: string }) =>
-          e.kind === 'depends_on' && kidSet.has(e.fromId) && kidSet.has(e.toId),
+          e.kind === 'depends_on' && (kidSet.has(e.fromId) || kidSet.has(e.toId)),
       ).length
-    const tops = new Set(kids.map((id) => Math.round(lay.nodes.get(id)?.abs.y ?? -1)))
+    const rows = new Set(kids.map((id) => Math.round(lay.nodes.get(id)?.abs.y ?? -1)))
     const routed = kids.filter((a) =>
       kids.some((b) => lay.routes.has(`${a}->${b}`) || lay.routes.has(`${b}->${a}`)),
     ).length
-    return { kidCount: kids.length, internal, rows: tops.size, routed, ms: w.__dagLayoutMs }
-  }, mdx)
+    return { kidCount: kids.length, touching, rows: rows.size, routed, ms: w.__dagLayoutMs }
+  }, sym)
 
   expect(facts.kidCount).toBeGreaterThanOrEqual(4)
-  expect(facts.internal).toBe(0) // precondition: truly a zero-dep container
-  expect(facts.routed).toBe(0) // float pack — no dagre routes inside
-  expect(facts.rows).toBeGreaterThan(1) // wrapped, not one endless row
-  // Even with boxes open, this flow stays inside the viewport width.
-  const scroll = await page.evaluate(() => {
-    const el = document.querySelector('.dag-scroll')!
-    return { sw: el.scrollWidth, cw: el.clientWidth }
-  })
-  expect(scroll.sw).toBeLessThanOrEqual(scroll.cw)
+  expect(facts.touching).toBe(0) // precondition: truly loose children
+  expect(facts.routed).toBe(0) // no dep routes among them
+  expect(facts.rows).toBeGreaterThan(1) // chained into a grid, not one row
   await unhover(page)
-  await page.screenshot({ path: `${SHOTS}/layout-flow5-grid-fallback.png`, fullPage: true })
+  await page.screenshot({ path: `${SHOTS}/layout-flow5-chain-grid.png` })
 })
 
 // ─── perf probe: layout time with the AUTHZ subtree open (~110 nodes) ───────

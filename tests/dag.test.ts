@@ -24,7 +24,6 @@ import {
   computeLayout,
   packLayout,
   estimateCardSize,
-  BOX_PAD,
   type Size,
   type Rect,
   type Pt,
@@ -273,10 +272,10 @@ describe('layout: floating pack fallback', () => {
     ]
     const idx = buildIndex(nodes, ROOT)
     const lay = computeLayout(idx, new Set(['p']), false, [dep('p2', 'p1')], SIZES)
-    // Root container: grid (no routes between p and q)…
+    // No dep route between the unrelated roots…
     expect(lay.routes.has('p->q')).toBe(false)
     expect(lay.routes.has('q->p')).toBe(false)
-    // …but p's interior is dagre-ranked with a route.
+    // …but the dissolved children are dagre-ranked with a route.
     expect(lay.routes.has('p1->p2')).toBe(true)
     const p1 = lay.nodes.get('p1')!.abs
     const p2 = lay.nodes.get('p2')!.abs
@@ -361,53 +360,76 @@ describe('layout: viewport budget + floating loose nodes', () => {
   })
 })
 
-describe('layout: bottom-up box sizing', () => {
+describe('layout: dissolve semantics (expanded parents)', () => {
   const nodes = [
     node({ id: ROOT, title: 'Workload' }),
     node({ id: 'p', parentId: ROOT }),
     node({ id: 'q', parentId: ROOT }),
     node({ id: 'p1', parentId: 'p' }),
     node({ id: 'p2', parentId: 'p' }),
-    node({ id: 'p1a', parentId: 'p1' }),
+    node({ id: 'q1', parentId: 'q' }),
   ]
 
-  test('an open box is sized to enclose its laid-out children (+header/pad)', () => {
+  test('expanding dissolves the boundary: children join the graph below the parent', () => {
     const idx = buildIndex(nodes, ROOT)
-    const lay = computeLayout(idx, new Set(['p']), false, [dep('p2', 'p1')], SIZES)
+    const lay = computeLayout(idx, new Set(['p']), false, [], SIZES)
     const p = lay.nodes.get('p')!
     expect(p.expanded).toBe(true)
-    expect(p.headerH).toBeGreaterThan(0)
-    const card = estimateCardSize('p')
-    expect(p.abs.h).toBeGreaterThan(card.h * 2) // grew beyond a card
-    // Children abs rects sit inside the box's content area.
+    // Containment pairs are exposed for the edge layer. Both children are
+    // loose here, so they chain vertically: the edge targets the chain head
+    // only (p2, the tail, hangs off p1 without its own containment edge).
+    expect(lay.containment).toContainEqual({ p: 'p', c: 'p1' })
+    expect(lay.containment).not.toContainEqual({ p: 'p', c: 'p2' })
+    // dagre routes the pair, and children rank strictly below the parent.
+    expect(lay.routes.has('contain:p->p1')).toBe(true)
     for (const id of ['p1', 'p2']) {
       const c = lay.nodes.get(id)!.abs
-      expect(c.x).toBeGreaterThanOrEqual(p.abs.x + BOX_PAD - 0.01)
-      expect(c.y).toBeGreaterThanOrEqual(p.abs.y + p.headerH + BOX_PAD - 0.01)
-      expect(c.x + c.w).toBeLessThanOrEqual(p.abs.x + p.abs.w + 0.01)
-      expect(c.y + c.h).toBeLessThanOrEqual(p.abs.y + p.abs.h + 0.01)
+      expect(c.y).toBeGreaterThan(p.abs.y + p.abs.h)
+      expect(rectsOverlap(c, p.abs)).toBe(false)
     }
-    // The sibling q does not overlap the grown box.
+    // The unrelated sibling q floats as its own block, no overlap.
     expect(rectsOverlap(lay.nodes.get('q')!.abs, p.abs)).toBe(false)
   })
 
-  test('recursive: a nested open box propagates its size upward', () => {
+  test('a dep edge that duplicates a containment pair wins the route', () => {
     const idx = buildIndex(nodes, ROOT)
-    const flat = computeLayout(idx, new Set(['p']), false, [], SIZES)
-    const deepLay = computeLayout(idx, new Set(['p', 'p1']), false, [], SIZES)
-    const pFlat = flat.nodes.get('p')!.abs
-    const pDeep = deepLay.nodes.get('p')!.abs
-    expect(pDeep.h).toBeGreaterThan(pFlat.h) // p grew to hold the open p1 box
-    const p1 = deepLay.nodes.get('p1')!
-    const p1a = deepLay.nodes.get('p1a')!.abs
-    expect(p1.expanded).toBe(true)
-    // Grandchild inside the nested box, nested box inside p.
-    expect(p1a.y).toBeGreaterThanOrEqual(p1.abs.y + p1.headerH)
-    expect(p1a.y + p1a.h).toBeLessThanOrEqual(p1.abs.y + p1.abs.h + 0.01)
-    expect(p1.abs.y + p1.abs.h).toBeLessThanOrEqual(pDeep.y + pDeep.h + 0.01)
+    // p1 depends_on p — same pair as the containment edge p→p1.
+    const lay = computeLayout(idx, new Set(['p']), false, [dep('p1', 'p')], SIZES)
+    expect(lay.routes.has('p->p1')).toBe(true)
+    expect(lay.routes.has('contain:p->p1')).toBe(false)
+    // The pair is still listed (the edge layer defers rendering to the dep).
+    expect(lay.containment).toContainEqual({ p: 'p', c: 'p1' })
   })
 
-  test('measured sizes override estimates and reflow the container', () => {
+  test('cross-parent deps merge components and rank globally', () => {
+    const idx = buildIndex(nodes, ROOT)
+    // q1 depends_on p1 while both parents are dissolved.
+    const lay = computeLayout(idx, new Set(['p', 'q']), false, [dep('q1', 'p1')], SIZES)
+    const p1 = lay.nodes.get('p1')!.abs
+    const q1 = lay.nodes.get('q1')!.abs
+    expect(lay.routes.has('p1->q1')).toBe(true) // engine-routed, not an overlay
+    expect(q1.y).toBeGreaterThan(p1.y + p1.h) // ranked below its dependency
+  })
+
+  test('loose children grid via invisible chains instead of one endless row', () => {
+    const many = [node({ id: ROOT, title: 'Workload' }), node({ id: 'P', parentId: ROOT })]
+    for (let i = 0; i < 9; i++) many.push(node({ id: `c${i}`, parentId: 'P' }))
+    const idx = buildIndex(many, ROOT)
+    const lay = computeLayout(idx, new Set(['P']), false, [], SIZES)
+    const parent = lay.nodes.get('P')!.abs
+    const rows = new Set<number>()
+    for (let i = 0; i < 9; i++) {
+      const c = lay.nodes.get(`c${i}`)!.abs
+      expect(c.y).toBeGreaterThan(parent.y + parent.h) // below the parent card
+      rows.add(Math.round(c.y))
+    }
+    expect(rows.size).toBeGreaterThan(1) // ceil(sqrt(9)) = 3 columns → 3 rows
+    // Much narrower than a single 9-card rank row.
+    const singleRow = 9 * (estimateCardSize('c0').w + 14)
+    expect(lay.rootSize.w).toBeLessThan(singleRow / 2)
+  })
+
+  test('measured sizes override estimates and reflow', () => {
     const idx = buildIndex(nodes, ROOT)
     const sized = new Map<string, Size>([['card:q', { w: 333, h: 77 }]])
     const lay = computeLayout(idx, new Set(), false, [], sized)

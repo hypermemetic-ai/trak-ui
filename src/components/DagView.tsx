@@ -1,28 +1,27 @@
 // The Workload execution DAG — the app's single view.
 //
-// Layout: layered, mermaid-style. Every container (the root canvas and each
-// expanded box) lays out its direct children with dagre (core/layout.ts,
-// rankdir TB); children without dep edges FLOAT — a skyline packer drops
-// them into the lowest free pocket around boxes and ranked graphs. Children are absolutely positioned from the layout result; a
-// collapsed facet is a card, an expanded facet becomes a bounded box whose
-// header is the facet's own card — recursively, to any depth.
+// Layout: one flat, global dagre graph (core/layout.ts) — the traditional
+// mermaid TD look. Expanding a facet DISSOLVES its boundary: its children
+// join the graph as ordinary cards tied to the parent by subtle containment
+// edges, and every depends_on edge between visible nodes is a first-class
+// dagre edge the engine ranks and routes itself. Collapsing (the ▾ chip)
+// folds the subtree back into the parent card.
 //
 // Card sizes are DOM-measured (a shared ResizeObserver feeds a sizes map;
 // expand/collapse re-measures synchronously inside the FLIP mutation so the
 // final geometry is known before the animation inverts). Expansion reflows
 // with FLIP transitions (core/flip.ts).
 //
-// Edges: intra-container routes come from dagre's points; cross-container
-// edges are Manhattan-routed around node cards (core/route.ts). Both render
-// as rounded polylines in an SVG overlay positioned from layout coordinates
-// — no per-frame DOM measuring. During a FLIP settle the overlay briefly
-// dims (nodes glide into routes that are already final).
+// Edges render as rounded polylines in an SVG overlay positioned from
+// layout coordinates — no per-frame DOM measuring. dagre routes are
+// validated against card rects; any route that would slice a card falls
+// back to the Manhattan router (core/route.ts). During a FLIP settle the
+// overlay briefly dims (nodes glide into routes that are already final).
 
 import {
   createContext,
   createMemo,
   createSignal,
-  createEffect,
   onMount,
   onCleanup,
   useContext,
@@ -46,11 +45,10 @@ import {
   computeLayout,
   EMPTY_LAYOUT,
   type DagLayout,
-  type PlacedNode,
   type Rect,
   type Size,
 } from '@core/layout'
-import { routeCross, roundedPath, rectContains, polylineHitsRect } from '@core/route'
+import { routeCross, roundedPath, polylineHitsRect } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
 
 interface DagCtx {
@@ -60,9 +58,9 @@ interface DagCtx {
   /** Hover neighborhood (null = nothing hovered, nobody dims). */
   hot: Accessor<Set<string> | null>
   hotEdges: Accessor<Set<string> | null>
-  /** The computed dagre/grid layout for everything visible. */
+  /** The computed global layout for everything visible. */
   layout: Accessor<DagLayout>
-  /** Card-size measurement registry (keys `card:<id>` / `hdr:<id>`). */
+  /** Card-size measurement registry (key `card:<id>`). */
   registerMeasure: (key: string, el: HTMLElement) => void
   unregisterMeasure: (key: string) => void
 }
@@ -79,13 +77,14 @@ const px = (v: number): string => `${Math.round(v * 100) / 100}px`
 
 // ─── Node card ──────────────────────────────────────────────────────────────
 
-function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<PlacedNode | undefined> }) {
-  const { store, toggle, hot, registerMeasure, unregisterMeasure } = useDag()
+function NodeCard(props: { id: string }) {
+  const { store, toggle, hot, layout, registerMeasure, unregisterMeasure } = useDag()
   const n = (): DagNode | undefined => store.node(props.id)
   const kidCount = (): number => {
     const idx = store.index()
     return idx ? renderableChildren(idx, props.id, store.showArchived()).length : 0
   }
+  const isOpen = (): boolean => store.openSet().has(props.id) && kidCount() > 0
   const notes = (): number => store.noteCounts().get(props.id) ?? 0
   const machine = (): boolean => {
     const f = n()
@@ -98,9 +97,8 @@ function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<Plac
 
   const classes = (): string => {
     const f = n()
-    const parts = ['dag-node', f ? statusClass(f.status) : 'st-other']
-    if (props.inHeader) parts.push('in-header')
-    else parts.push('placed')
+    const parts = ['dag-node', 'placed', f ? statusClass(f.status) : 'st-other']
+    if (isOpen()) parts.push('open')
     if (store.selected() === props.id) parts.push('selected')
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
     if (dimmed()) parts.push('dim')
@@ -108,15 +106,15 @@ function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<Plac
   }
 
   const style = (): JSX.CSSProperties | undefined => {
-    const p = props.place?.()
+    const p = layout().nodes.get(props.id)
     return p ? { left: px(p.rel.x), top: px(p.rel.y) } : undefined
   }
 
-  const measureKey = props.inHeader ? `hdr:${props.id}` : `card:${props.id}`
+  const measureKey = `card:${props.id}`
   onCleanup(() => {
     unregisterMeasure(measureKey)
-    // A hovered card that unmounts (collapse/expand swap) never fires
-    // mouseleave — clear the hover so the canvas doesn't stay dimmed.
+    // A hovered card that unmounts (collapse) never fires mouseleave —
+    // clear the hover so the canvas doesn't stay dimmed.
     if (untrack(() => store.hoverNode()) === props.id) store.setHoverNode(null)
   })
 
@@ -155,69 +153,23 @@ function NodeCard(props: { id: string; inHeader?: boolean; place?: Accessor<Plac
         </span>
       </Show>
       <Show when={kidCount() > 0}>
-        <Show
-          when={!props.inHeader}
-          fallback={<span class="dag-kids static">{kidCount()}</span>}
+        <button
+          type="button"
+          class={`dag-kids ${isOpen() ? 'open' : ''}`}
+          title={
+            isOpen()
+              ? `collapse ${kidCount()} children back into this node`
+              : `expand ${kidCount()} children into the graph`
+          }
+          onClick={(e) => {
+            e.stopPropagation()
+            toggle(props.id)
+          }}
         >
-          <button
-            type="button"
-            class="dag-kids"
-            title={`expand ${kidCount()} children`}
-            onClick={(e) => {
-              e.stopPropagation()
-              toggle(props.id)
-            }}
-          >
-            ▸ {kidCount()}
-          </button>
-        </Show>
+          {isOpen() ? '▾' : '▸'} {kidCount()}
+        </button>
       </Show>
     </div>
-  )
-}
-
-// ─── Recursive node/box ─────────────────────────────────────────────────────
-
-function NodeBox(props: { id: string }) {
-  const { store, toggle, layout } = useDag()
-  const children = createMemo<DagNode[]>(() => {
-    const idx = store.index()
-    return idx ? renderableChildren(idx, props.id, store.showArchived()) : []
-  })
-  const expanded = (): boolean => store.openSet().has(props.id) && children().length > 0
-  const place = (): PlacedNode | undefined => layout().nodes.get(props.id)
-
-  const boxStyle = (): JSX.CSSProperties => {
-    const p = place()
-    if (!p) return {}
-    return { left: px(p.rel.x), top: px(p.rel.y), width: px(p.rel.w), height: px(p.rel.h) }
-  }
-
-  return (
-    <Show when={expanded()} fallback={<NodeCard id={props.id} place={place} />}>
-      <section
-        class="dag-box"
-        style={boxStyle()}
-        data-flip-id={`box:${props.id}`}
-        data-box-id={props.id}
-      >
-        <header class="dag-box-header">
-          <NodeCard id={props.id} inHeader />
-          <button
-            type="button"
-            class="dag-box-close"
-            aria-label="collapse"
-            title="collapse"
-            onClick={() => toggle(props.id)}
-          >
-            ×
-          </button>
-        </header>
-        <div class="dag-box-children">
-          <For each={children()}>{(c) => <NodeBox id={c.id} />}</For>
-        </div>
-      </section>
-    </Show>
   )
 }
 
@@ -226,72 +178,88 @@ function NodeBox(props: { id: string }) {
 interface EdgePath {
   key: string
   d: string
-  blocking: boolean
+  kind: 'blocking' | 'satisfied' | 'containment'
+  /** Dep edges participate in hover highlighting; containment only dims. */
+  dep: boolean
 }
 
 function EdgeLayer(props: { settling: Accessor<boolean> }) {
   const { store, hotEdges, layout } = useDag()
 
-  // Card-shaped obstacles (collapsed cards + box header strips) and foreign
-  // box rects, derived once per layout.
+  // Every visible card is an obstacle for routing/validation.
   const world = createMemo(() => {
     const lay = layout()
     const cards: { id: string; rect: Rect }[] = []
-    const boxes: { id: string; rect: Rect }[] = []
-    for (const [id, p] of lay.nodes) {
-      if (p.expanded) {
-        cards.push({ id, rect: { x: p.abs.x, y: p.abs.y, w: p.abs.w, h: p.headerH } })
-        boxes.push({ id, rect: p.abs })
-      } else {
-        cards.push({ id, rect: p.abs })
-      }
-    }
-    return { cards, boxes }
+    for (const [id, p] of lay.nodes) cards.push({ id, rect: p.abs })
+    return cards
   })
+
+  /** dagre route if it's clean, otherwise the Manhattan router. */
+  const routeFor = (
+    key: string,
+    fromId: string,
+    toId: string,
+  ): string | null => {
+    const lay = layout()
+    const s = lay.nodes.get(fromId)?.abs
+    const t = lay.nodes.get(toId)?.abs
+    if (!s || !t) return null
+    const obstacles = world()
+      .filter((c) => c.id !== fromId && c.id !== toId)
+      .map((c) => c.rect)
+    const dagreRoute = lay.routes.get(key)
+    if (dagreRoute && !polylineHitsRect(dagreRoute, obstacles)) {
+      return roundedPath(dagreRoute)
+    }
+    return roundedPath(routeCross(s, t, obstacles))
+  }
 
   const paths = createMemo<EdgePath[]>(() => {
     const lay = layout()
-    const { cards, boxes } = world()
     const out: EdgePath[] = []
+
+    // Containment edges first (they render underneath the dep edges). A
+    // containment pair that ALSO has a dep edge defers to it.
+    const depPairs = new Set<string>()
     for (const e of store.shownEdges()) {
-      const s = lay.nodes.get(e.upstreamId)?.abs
-      const t = lay.nodes.get(e.downstreamId)?.abs
-      if (!s || !t) continue
-      const obstacles = cards
-        .filter((c) => c.id !== e.upstreamId && c.id !== e.downstreamId)
-        .map((c) => c.rect)
+      depPairs.add(`${e.upstreamId}|${e.downstreamId}`)
+      depPairs.add(`${e.downstreamId}|${e.upstreamId}`)
+    }
+    for (const { p, c } of lay.containment) {
+      if (depPairs.has(`${p}|${c}`)) continue
+      // Containment is decoration: render dagre's route when it's clean,
+      // otherwise draw nothing (no Manhattan detours for tree edges).
+      const route = lay.routes.get(`contain:${p}->${c}`)
+      if (!route) continue
+      const obstacles = world()
+        .filter((w) => w.id !== p && w.id !== c)
+        .map((w) => w.rect)
+      if (polylineHitsRect(route, obstacles)) continue
+      out.push({ key: `contain:${p}->${c}`, d: roundedPath(route), kind: 'containment', dep: false })
+    }
 
-      // Intra-container: prefer dagre's route — unless a wide fan-out made it
-      // slice through a sibling card, in which case fall back to the
-      // Manhattan router (the no-edge-through-a-card rule is hard).
-      const dagreRoute = lay.routes.get(e.key)
-      if (dagreRoute && !polylineHitsRect(dagreRoute, obstacles)) {
-        out.push({ key: e.key, d: roundedPath(dagreRoute), blocking: e.blocking })
-        continue
+    for (const e of store.shownEdges()) {
+      const d = routeFor(e.key, e.upstreamId, e.downstreamId)
+      if (d) {
+        out.push({ key: e.key, d, kind: e.blocking ? 'blocking' : 'satisfied', dep: true })
       }
-
-      // Cross-container (or rescued intra): route around cards, penalizing
-      // foreign box interiors so channels between boxes win when they exist.
-      const sc = { x: s.x + s.w / 2, y: s.y + s.h / 2 }
-      const tc = { x: t.x + t.w / 2, y: t.y + t.h / 2 }
-      const soft = boxes
-        .filter((b) => !rectContains(b.rect, sc) && !rectContains(b.rect, tc))
-        .map((b) => b.rect)
-      out.push({
-        key: e.key,
-        d: roundedPath(routeCross(s, t, obstacles, soft)),
-        blocking: e.blocking,
-      })
     }
     return out
   })
 
   const edgeClass = (p: EdgePath): string => {
-    const parts = ['dag-edge', p.blocking ? 'blocking' : 'satisfied']
+    const parts = ['dag-edge', p.kind]
     const h = hotEdges()
-    if (h !== null) parts.push(h.has(p.key) ? 'hot' : 'cold')
+    if (h !== null) parts.push(p.dep && h.has(p.key) ? 'hot' : 'cold')
     return parts.join(' ')
   }
+
+  const markerFor = (p: EdgePath): string =>
+    p.kind === 'blocking'
+      ? 'url(#dag-arrow-blocking)'
+      : p.kind === 'satisfied'
+        ? 'url(#dag-arrow-ok)'
+        : 'url(#dag-arrow-contain)'
 
   return (
     <svg class={`dag-edges ${props.settling() ? 'settling' : ''}`} aria-hidden="true">
@@ -302,19 +270,20 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
         <marker id="dag-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#4d8a57" />
         </marker>
+        <marker id="dag-arrow-contain" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#484f58" />
+        </marker>
       </defs>
       <For each={paths()}>
         {(p) => (
           <g class={edgeClass(p)} data-edge-key={p.key}>
-            <path class="dag-edge-hit" d={p.d}
-              onMouseEnter={() => store.setHoverEdge(p.key)}
-              onMouseLeave={() => store.setHoverEdge(null)}
-            />
-            <path
-              class="dag-edge-line"
-              d={p.d}
-              marker-end={p.blocking ? 'url(#dag-arrow-blocking)' : 'url(#dag-arrow-ok)'}
-            />
+            <Show when={p.dep}>
+              <path class="dag-edge-hit" d={p.d}
+                onMouseEnter={() => store.setHoverEdge(p.key)}
+                onMouseLeave={() => store.setHoverEdge(null)}
+              />
+            </Show>
+            <path class="dag-edge-line" d={p.d} marker-end={markerFor(p)} />
           </g>
         )}
       </For>
@@ -368,7 +337,7 @@ export function DagView(props: { store: WorkloadStore }) {
     onCleanup(() => ro?.disconnect())
   })
 
-  // ── Viewport budget — grids wrap inside it so nodes stay on screen ──────
+  // ── Viewport budget — the pack wraps inside it, nodes stay on screen ────
   const [viewportW, setViewportW] = createSignal(
     typeof window !== 'undefined' ? Math.max(320, window.innerWidth) : Infinity,
   )
@@ -413,15 +382,15 @@ export function DagView(props: { store: WorkloadStore }) {
   const [settling, setSettling] = createSignal(false)
   let settleTimer: ReturnType<typeof setTimeout> | undefined
 
-  const toggle = (id: string): void => {
+  const reflow = (mutate: () => void): void => {
     // The reflow moves cards out from under the cursor and recreates edge
     // elements — pending hover state would stick (mouseleave never fires).
     props.store.setHoverNode(null)
     props.store.setHoverEdge(null)
     withFlip(canvasEl, () => {
-      props.store.toggleOpen(id)
-      // New cards/headers exist in the DOM now; measure them synchronously so
-      // the layout that FLIP inverts against is final.
+      mutate()
+      // New cards exist in the DOM now; measure them synchronously so the
+      // layout that FLIP inverts against is final.
       readSizes()
     })
     setSettling(true)
@@ -432,6 +401,20 @@ export function DagView(props: { store: WorkloadStore }) {
     setTimeout(() => readSizes(), FLIP_DURATION_MS + 80)
   }
   onCleanup(() => clearTimeout(settleTimer))
+
+  const toggle = (id: string): void => reflow(() => props.store.toggleOpen(id))
+
+  const collapseAll = (): void =>
+    reflow(() => {
+      for (const id of [...props.store.open()]) props.store.collapse(id)
+    })
+
+  const revealCard = (id: string): void => {
+    props.store.setSelected(id)
+    canvasEl
+      ?.querySelector(`[data-node-id="${id}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
+  }
 
   const hot = createMemo<Set<string> | null>(() => {
     const hn = props.store.hoverNode()
@@ -462,11 +445,9 @@ export function DagView(props: { store: WorkloadStore }) {
     unregisterMeasure,
   }
 
-  const roots = createMemo<DagNode[]>(() => {
-    const idx = props.store.index()
-    if (!idx) return []
-    return renderableChildren(idx, idx.rootId, props.store.showArchived())
-  })
+  // Flat render list: every visible node is a card in the global graph.
+  // Sorted for a stable DOM order (positions come from the layout anyway).
+  const flat = createMemo<string[]>(() => [...props.store.visible()].sort())
 
   return (
     <DagContext.Provider value={ctx}>
@@ -496,14 +477,49 @@ export function DagView(props: { store: WorkloadStore }) {
           </div>
         }
       >
-        <div class="dag-scroll" ref={scrollRef}>
-          <div class="dag-canvas" ref={canvasEl}>
-            <div
-              class="dag-root-row"
-              style={{ width: px(layout().rootSize.w), height: px(layout().rootSize.h) }}
-            >
-              <EdgeLayer settling={settling} />
-              <For each={roots()}>{(n) => <NodeBox id={n.id} />}</For>
+        <div class="dag-stage">
+          <Show when={props.store.open().length > 0}>
+            <div class="dag-open-strip">
+            <span class="dag-open-label">open</span>
+            <For each={props.store.open()}>
+              {(id) => (
+                <span class="dag-open-chip">
+                  <button
+                    type="button"
+                    class="dag-open-name"
+                    title="scroll to this node"
+                    onClick={() => revealCard(id)}
+                  >
+                    {(props.store.node(id)?.title ?? id).slice(0, 28)}
+                  </button>
+                  <button
+                    type="button"
+                    class="dag-open-close"
+                    title="collapse"
+                    aria-label={`collapse ${props.store.node(id)?.title ?? id}`}
+                    onClick={() => toggle(id)}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+            </For>
+              <Show when={props.store.open().length > 1}>
+                <button type="button" class="dag-open-collapse-all" onClick={collapseAll}>
+                  collapse all
+                </button>
+              </Show>
+            </div>
+          </Show>
+          <div class="dag-scroll" ref={scrollRef}>
+            <div class="dag-canvas" ref={canvasEl}>
+              <div
+                class="dag-root-row"
+                style={{ width: px(layout().rootSize.w), height: px(layout().rootSize.h) }}
+              >
+                <EdgeLayer settling={settling} />
+                <For each={flat()}>{(id) => <NodeCard id={id} />}</For>
+              </div>
             </div>
           </div>
         </div>
