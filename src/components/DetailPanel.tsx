@@ -1,22 +1,18 @@
 import { createSignal, createEffect, For, Show, onCleanup, type JSX } from 'solid-js'
 import type { TrakConnection } from '@core/connection'
 import type { AncestryNode } from '@core/ancestry'
+import type { DetailTab } from '@core/scope-store'
 import type { Facet, TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
-import { DepsFlow } from './DepsFlow'
-
-type DetailTab = 'body' | 'children' | 'deps'
-
-interface ChildSummary {
-  id: string
-  title: string
-  status: string
-  childCount: number
-}
+import { DepsFlow, type ChildSummary } from './DepsFlow'
 
 export interface DetailPanelProps {
   facetId: string
   conn: TrakConnection
+  /** Active tab — owned by the scope store (sticky across selection changes
+   *  and panel close/reopen; URL-synced as ?tab=). */
+  tab: DetailTab
+  onTabChange: (t: DetailTab) => void
   /** Cached parent-chain walk (root-first, includes the facet) — from the
    *  scope store, so crumbs never refetch what the app already knows. */
   resolveChain: (id: string) => Promise<AncestryNode[]>
@@ -35,16 +31,17 @@ export function DetailPanel(props: DetailPanelProps) {
   const [detail, setDetail] = createSignal<Facet | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [chain, setChain] = createSignal<AncestryNode[]>([])
-  const [tab, setTab] = createSignal<DetailTab>('body')
   const [children, setChildren] = createSignal<ChildSummary[] | null>(null)
 
+  // NOTE: the active tab deliberately does NOT reset here — it lives in the
+  // scope store so the user can hold (say) the deps tab and click through
+  // facets watching each diagram reload.
   createEffect(() => {
     const id = props.facetId
     setDetail(null)
     setError(null)
     setChain([])
     setChildren(null)
-    setTab('body')
     let cancelled = false
 
     void (async () => {
@@ -77,9 +74,12 @@ export function DetailPanel(props: DetailPanelProps) {
     })
   })
 
-  // Children list — fetched lazily when the tab is first opened.
+  // Children list — fetched lazily the first time a tab that needs it opens.
+  // Shared by the children tab (list) and the deps tab (children band in the
+  // diagram); one fetch per selection, cached in the signal.
   createEffect(() => {
-    if (tab() !== 'children' || children() !== null) return
+    if ((props.tab !== 'children' && props.tab !== 'deps') || children() !== null)
+      return
     const id = props.facetId
     let cancelled = false
     void (async () => {
@@ -189,28 +189,28 @@ export function DetailPanel(props: DetailPanelProps) {
             <div class="detail-tabs" role="tablist">
               <button
                 type="button"
-                class={`detail-tab ${tab() === 'body' ? 'active' : ''}`}
-                onClick={() => setTab('body')}
+                class={`detail-tab ${props.tab === 'body' ? 'active' : ''}`}
+                onClick={() => props.onTabChange('body')}
               >
                 body
               </button>
               <button
                 type="button"
-                class={`detail-tab ${tab() === 'children' ? 'active' : ''}`}
-                onClick={() => setTab('children')}
+                class={`detail-tab ${props.tab === 'children' ? 'active' : ''}`}
+                onClick={() => props.onTabChange('children')}
               >
                 children
               </button>
               <button
                 type="button"
-                class={`detail-tab ${tab() === 'deps' ? 'active' : ''}`}
-                onClick={() => setTab('deps')}
+                class={`detail-tab ${props.tab === 'deps' ? 'active' : ''}`}
+                onClick={() => props.onTabChange('deps')}
               >
                 deps
               </button>
             </div>
 
-            <Show when={tab() === 'body'}>
+            <Show when={props.tab === 'body'}>
               <Show when={d().body} fallback={<p class="meta">(no body)</p>}>
                 {(body) => (
                   <MarkdownBody source={body()} onNavigate={props.onNavigate} />
@@ -218,7 +218,7 @@ export function DetailPanel(props: DetailPanelProps) {
               </Show>
             </Show>
 
-            <Show when={tab() === 'children'}>
+            <Show when={props.tab === 'children'}>
               <Show when={children()} fallback={<p class="meta">loading children…</p>}>
                 {(kids) => (
                   <Show
@@ -249,10 +249,11 @@ export function DetailPanel(props: DetailPanelProps) {
               </Show>
             </Show>
 
-            <Show when={tab() === 'deps'}>
+            <Show when={props.tab === 'deps'}>
               <DepsFlow
                 conn={props.conn}
                 focalId={d().id}
+                childFacets={children()}
                 onNavigate={props.onNavigate}
               />
             </Show>

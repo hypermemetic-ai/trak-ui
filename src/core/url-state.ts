@@ -11,13 +11,14 @@
 //   /b/<facetId>            Browse scoped to a facet
 //   ?lens=graph|board|map   Browse lens (default: outline; replace)
 //   ?sel=<facetId>          selected facet -> detail panel (replace)
+//   ?tab=children|deps      detail-panel tab (default: body; replace)
 //   ?q=<query>              Browse scoped search (replace)
 //   ?layout=tree|force      graph-lens layout (default: radial; replace)
 //
 // Design notes:
 //  * Defaults are NEVER serialized — the default state round-trips to "/inbox".
-//  * Param order is deterministic: lens, sel, q, layout. This keeps pasted
-//    links visually stable and lets tests do string equality on URLs.
+//  * Param order is deterministic: lens, sel, tab, q, layout. This keeps
+//    pasted links visually stable and lets tests do string equality on URLs.
 //  * Unknown values for `lens` / `layout` fall back to defaults rather than
 //    throwing, so a malformed link still renders something sensible.
 //  * Legacy v1 URLs (`/?scope=a,b&view=flow&focal=x`) are migrated by
@@ -31,6 +32,9 @@ export type Dest = 'inbox' | 'browse'
 /** Browse lenses — secondary visualizations of the current scope. */
 export type LensKind = 'outline' | 'graph' | 'board' | 'map'
 
+/** Detail-panel tabs. Sticky across selection changes; URL-synced as ?tab=. */
+export type DetailTab = 'body' | 'children' | 'deps'
+
 export interface UrlState {
   dest: Dest
   /** Browse scope root facet id; null = workspace. Always null for inbox. */
@@ -38,6 +42,8 @@ export interface UrlState {
   lens: LensKind
   /** Selected facet id (drives the detail panel). */
   sel: string | null
+  /** Active detail-panel tab (both destinations share the panel). */
+  tab: DetailTab
   /** Browse scoped-search query. */
   q: string
   layout: LayoutKind
@@ -45,6 +51,7 @@ export interface UrlState {
 
 const DEFAULT_LENS: LensKind = 'outline'
 const DEFAULT_LAYOUT: LayoutKind = 'radial'
+const DEFAULT_TAB: DetailTab = 'body'
 
 const VALID_LENSES: ReadonlySet<LensKind> = new Set<LensKind>([
   'outline',
@@ -57,6 +64,12 @@ const VALID_LAYOUTS: ReadonlySet<LayoutKind> = new Set<LayoutKind>([
   'tree',
   'radial',
   'force',
+])
+
+const VALID_TABS: ReadonlySet<DetailTab> = new Set<DetailTab>([
+  'body',
+  'children',
+  'deps',
 ])
 
 /** Legacy `view=` values -> v2 lens. (inbox/flow handled separately.) */
@@ -75,6 +88,7 @@ export function defaultUrlState(): UrlState {
     facetId: null,
     lens: DEFAULT_LENS,
     sel: null,
+    tab: DEFAULT_TAB,
     q: '',
     layout: DEFAULT_LAYOUT,
   }
@@ -122,6 +136,11 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
   const rawSel = params.get('sel')
   if (rawSel !== null && rawSel.length > 0) {
     state.sel = rawSel
+  }
+
+  const rawTab = params.get('tab')
+  if (rawTab !== null && VALID_TABS.has(rawTab as DetailTab)) {
+    state.tab = rawTab as DetailTab
   }
 
   const rawQ = params.get('q')
@@ -185,7 +204,7 @@ function migrateLegacy(params: URLSearchParams): UrlState {
 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
- * order (lens, sel, q, layout). Defaults are omitted; the default state
+ * order (lens, sel, tab, q, layout). Defaults are omitted; the default state
  * serializes to "/inbox".
  */
 export function serializeState(state: UrlState): string {
@@ -202,6 +221,9 @@ export function serializeState(state: UrlState): string {
   }
   if (state.sel !== null && state.sel.length > 0) {
     parts.push(['sel', state.sel])
+  }
+  if (state.tab !== DEFAULT_TAB) {
+    parts.push(['tab', state.tab])
   }
   if (state.dest === 'browse' && state.q.length > 0) {
     parts.push(['q', state.q])
@@ -227,13 +249,14 @@ export type Transition = 'push' | 'replace' | 'none'
  * Policy (nav-consolidation):
  *   * Identical -> none
  *   * Destination or Browse scope changed -> push (primary navigation)
- *   * Lens / sel / q / layout only -> replace (preference, not navigation)
+ *   * Lens / sel / tab / q / layout only -> replace (preference, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const destChanged = prev.dest !== next.dest
   const scopeChanged = prev.facetId !== next.facetId
   const lensChanged = prev.lens !== next.lens
   const selChanged = prev.sel !== next.sel
+  const tabChanged = prev.tab !== next.tab
   const qChanged = prev.q !== next.q
   const layoutChanged = prev.layout !== next.layout
 
@@ -242,6 +265,7 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
     !scopeChanged &&
     !lensChanged &&
     !selChanged &&
+    !tabChanged &&
     !qChanged &&
     !layoutChanged
   ) {
@@ -257,7 +281,7 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
  * WITHOUT the query. Going back restores the prior scope WITH the query.
  *
  * Returns the next UrlState: scope replaced, q cleared, sel cleared,
- * lens + layout preserved, dest forced to browse.
+ * lens + tab + layout preserved, dest forced to browse.
  */
 export function applyDrillFromSearch(prev: UrlState, facetId: string | null): UrlState {
   return {
@@ -265,6 +289,7 @@ export function applyDrillFromSearch(prev: UrlState, facetId: string | null): Ur
     facetId,
     lens: prev.lens,
     sel: null,
+    tab: prev.tab,
     q: '',
     layout: prev.layout,
   }

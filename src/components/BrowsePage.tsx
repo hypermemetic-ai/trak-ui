@@ -87,6 +87,8 @@ export function BrowsePage(props: BrowsePageProps) {
           <DetailPanel
             facetId={id()}
             conn={props.conn}
+            tab={s.detailTab()}
+            onTabChange={s.setDetailTab}
             resolveChain={s.resolveChain}
             onClose={() => s.setSelected(null)}
             onNavigate={s.setSelected}

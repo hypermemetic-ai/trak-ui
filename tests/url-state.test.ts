@@ -21,6 +21,7 @@ describe('parseLocation — destinations', () => {
       facetId: null,
       lens: 'outline',
       sel: null,
+      tab: 'body',
       q: '',
       layout: 'radial',
     })
@@ -101,13 +102,31 @@ describe('parseLocation — params', () => {
     expect(parseLocation('/b', '?layout=invalid').layout).toBe('radial')
   })
 
+  test('?tab=children and ?tab=deps parse on browse', () => {
+    expect(parseLocation('/b', '?tab=children').tab).toBe('children')
+    expect(parseLocation('/b', '?tab=deps').tab).toBe('deps')
+  })
+
+  test('?tab=deps parses on inbox too (shared detail panel)', () => {
+    expect(parseLocation('/inbox', '?tab=deps').tab).toBe('deps')
+  })
+
+  test('absent ?tab= means the body tab', () => {
+    expect(parseLocation('/b', '?sel=x').tab).toBe('body')
+  })
+
+  test('?tab=invalid falls back to body', () => {
+    expect(parseLocation('/b', '?tab=nonsense').tab).toBe('body')
+  })
+
   test('combined params parse together', () => {
-    const s = parseLocation('/b/abc', 'layout=force&q=auth&sel=x&lens=graph')
+    const s = parseLocation('/b/abc', 'layout=force&q=auth&sel=x&lens=graph&tab=deps')
     expect(s).toEqual({
       dest: 'browse',
       facetId: 'abc',
       lens: 'graph',
       sel: 'x',
+      tab: 'deps',
       q: 'auth',
       layout: 'force',
     })
@@ -198,16 +217,32 @@ describe('serializeState', () => {
     expect(serializeState(s)).toBe('/inbox')
   })
 
-  test('param order is deterministic: lens, sel, q, layout', () => {
+  test('non-default tab serializes on both destinations', () => {
+    expect(serializeState({ ...defaultUrlState(), tab: 'deps' })).toBe(
+      '/inbox?tab=deps',
+    )
+    expect(
+      serializeState({ ...defaultUrlState(), dest: 'browse', tab: 'children' }),
+    ).toBe('/b?tab=children')
+  })
+
+  test('default tab (body) is never serialized', () => {
+    expect(serializeState({ ...defaultUrlState(), dest: 'browse', sel: 'x' })).toBe(
+      '/b?sel=x',
+    )
+  })
+
+  test('param order is deterministic: lens, sel, tab, q, layout', () => {
     const s: UrlState = {
       dest: 'browse',
       facetId: 'a',
       lens: 'graph',
       sel: 'f',
+      tab: 'deps',
       q: 'auth',
       layout: 'tree',
     }
-    expect(serializeState(s)).toBe('/b/a?lens=graph&sel=f&q=auth&layout=tree')
+    expect(serializeState(s)).toBe('/b/a?lens=graph&sel=f&tab=deps&q=auth&layout=tree')
   })
 })
 
@@ -230,6 +265,7 @@ describe('round-trip', () => {
       facetId: 'abc-123',
       lens: 'graph',
       sel: 'x',
+      tab: 'deps',
       q: 'auth',
       layout: 'force',
     }
@@ -263,6 +299,13 @@ describe('round-trip', () => {
     const s: UrlState = { ...defaultUrlState(), sel: 'facet-1' }
     expect(roundTrip(s)).toEqual(s)
   })
+
+  test('round-trips through every detail tab', () => {
+    for (const tab of ['body', 'children', 'deps'] as const) {
+      const s: UrlState = { ...defaultUrlState(), sel: 'facet-1', tab }
+      expect(roundTrip(s)).toEqual(s)
+    }
+  })
 })
 
 describe('classifyTransition', () => {
@@ -276,6 +319,7 @@ describe('classifyTransition', () => {
       facetId: 'x',
       lens: 'graph',
       sel: 'f',
+      tab: 'deps',
       q: 'auth',
       layout: 'tree',
     }
@@ -320,6 +364,12 @@ describe('classifyTransition', () => {
     expect(classifyTransition(a, b)).toBe('replace')
   })
 
+  test('tab-only change returns replace', () => {
+    const a: UrlState = { ...defaultUrlState(), sel: 'x' }
+    const b: UrlState = { ...a, tab: 'deps' }
+    expect(classifyTransition(a, b)).toBe('replace')
+  })
+
   test('multiple categories including scope returns push', () => {
     const a: UrlState = { ...defaultUrlState(), dest: 'browse' }
     const b: UrlState = {
@@ -327,6 +377,7 @@ describe('classifyTransition', () => {
       facetId: 'a',
       lens: 'graph',
       sel: 'x',
+      tab: 'deps',
       q: 'auth',
       layout: 'tree',
     }
@@ -341,12 +392,13 @@ describe('classifyTransition', () => {
 })
 
 describe('applyDrillFromSearch', () => {
-  test('replaces scope, clears q and sel, preserves lens and layout', () => {
+  test('replaces scope, clears q and sel, preserves lens, tab, and layout', () => {
     const prev: UrlState = {
       dest: 'browse',
       facetId: 'a',
       lens: 'graph',
       sel: 'x',
+      tab: 'deps',
       q: 'auth',
       layout: 'tree',
     }
@@ -355,6 +407,7 @@ describe('applyDrillFromSearch', () => {
       facetId: 'b',
       lens: 'graph',
       sel: null,
+      tab: 'deps',
       q: '',
       layout: 'tree',
     })

@@ -402,6 +402,8 @@ export function InboxPage(props: InboxPageProps) {
           <DetailPanel
             facetId={id()}
             conn={props.conn}
+            tab={store.detailTab()}
+            onTabChange={store.setDetailTab}
             resolveChain={store.resolveChain}
             onClose={() => store.setSelected(null)}
             onNavigate={store.setSelected}

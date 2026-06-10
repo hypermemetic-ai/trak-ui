@@ -1015,12 +1015,29 @@ body {
 }
 .flow-svg {
   display: block;
+  /* Never let flex shrink the canvas below its declared size — wide flows
+     must scroll within the wrap, not clip (nodes past the fold were
+     unclickable). */
+  flex-shrink: 0;
 }
 .flow-node {
   cursor: pointer;
 }
 .flow-node:hover rect {
   filter: brightness(1.25);
+}
+/* Children band chips — containment group below the dep layers. */
+.flow-child {
+  cursor: pointer;
+}
+.flow-child:hover rect {
+  filter: brightness(1.6);
+}
+.flow-child-more {
+  cursor: default;
+}
+.flow-child-more:hover rect {
+  filter: none;
 }
 .flow-controls {
   position: absolute;

@@ -37,9 +37,10 @@ import {
   type UrlState,
   type Dest,
   type LensKind,
+  type DetailTab,
 } from './url-state'
 
-export type { Dest, LensKind } from './url-state'
+export type { Dest, LensKind, DetailTab } from './url-state'
 
 export interface ScopeFrame {
   rootId: string | null // null = workspace root (all root facets + their children)
@@ -60,6 +61,9 @@ export interface ScopeStore {
   lens: Accessor<LensKind>
   /** Selected facet id — drives the detail panel; URL-synced as ?sel=. */
   selected: Accessor<string | null>
+  /** Active detail-panel tab — sticky across selection changes and panel
+   *  close/reopen within a session; URL-synced as ?tab= (replace). */
+  detailTab: Accessor<DetailTab>
   /** Active graph-lens layout algorithm (URL-synced). */
   layout: Accessor<LayoutKind>
   /** Full-subtree graph used exclusively by the map lens. Null until the
@@ -70,6 +74,7 @@ export interface ScopeStore {
   setQuery: (q: string) => void
   setLens: (l: LensKind) => void
   setSelected: (id: string | null) => void
+  setDetailTab: (t: DetailTab) => void
   setLayout: (l: LayoutKind) => void
 
   /** Navigate to the inbox destination (push). Clears selection. */
@@ -114,6 +119,7 @@ export function createScopeStore(conn: TrakConnection): ScopeStore {
   const [query, setQuery] = createSignal(initial.q)
   const [lens, setLens] = createSignal<LensKind>(initial.lens)
   const [selected, setSelected] = createSignal<string | null>(initial.sel)
+  const [detailTab, setDetailTab] = createSignal<DetailTab>(initial.tab)
   const [layout, setLayout] = createSignal<LayoutKind>(initial.layout)
   const [treemapGraph, setTreemapGraph] = createSignal<GraphData | null>(null)
   const [treemapLoading, setTreemapLoading] = createSignal(false)
@@ -245,6 +251,7 @@ export function createScopeStore(conn: TrakConnection): ScopeStore {
     facetId: routeFacet(),
     lens: lens(),
     sel: selected(),
+    tab: detailTab(),
     q: query(),
     layout: layout(),
   })
@@ -290,6 +297,7 @@ export function createScopeStore(conn: TrakConnection): ScopeStore {
       setRouteFacet(next.facetId)
       setLens(next.lens)
       setSelected(next.sel)
+      setDetailTab(next.tab)
       setQuery(next.q)
       setLayout(next.layout)
     })
@@ -389,12 +397,14 @@ export function createScopeStore(conn: TrakConnection): ScopeStore {
     query,
     lens,
     selected,
+    detailTab,
     layout,
     treemapGraph,
     treemapLoading,
     setQuery,
     setLens,
     setSelected,
+    setDetailTab,
     setLayout,
     goInbox,
     goBrowse,
