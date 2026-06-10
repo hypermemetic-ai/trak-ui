@@ -20,6 +20,14 @@
 // only animates survivors. Exiting elements are removed instantly — the
 // surviving siblings sliding into the freed space carries the collapse
 // motion.
+//
+// Zoom: getBoundingClientRect returns VISUAL rects — under the canvas's
+// scale(z) transform every measured delta is z× the world delta. The
+// inverted translate() is applied INSIDE the scaled space (world px), so
+// deltas are normalized by `zoom` (core/zoom.ts toWorld) before inverting;
+// otherwise every FLIP at zoom≠1 would over/undershoot by 1/z.
+
+import { toWorld } from './zoom'
 
 export const FLIP_DURATION_MS = 320
 
@@ -33,8 +41,14 @@ interface Delta {
 /**
  * Run `mutate` (a synchronous Solid signal update that changes layout) and
  * FLIP-animate every element carrying data-flip-id that survives the change.
+ * `zoom` is the canvas scale factor in effect (visual-rect deltas are
+ * divided by it — see the header note).
  */
-export function withFlip(container: HTMLElement | undefined, mutate: () => void): void {
+export function withFlip(
+  container: HTMLElement | undefined,
+  mutate: () => void,
+  zoom = 1,
+): void {
   if (!container || typeof requestAnimationFrame === 'undefined') {
     mutate()
     return
@@ -58,7 +72,10 @@ export function withFlip(container: HTMLElement | undefined, mutate: () => void)
     const before = first.get(el.dataset.flipId!)
     if (!before) continue // entering: CSS dag-pop handles it
     const after = el.getBoundingClientRect()
-    const total: Delta = { dx: before.left - after.left, dy: before.top - after.top }
+    const total: Delta = {
+      dx: toWorld(before.left - after.left, zoom),
+      dy: toWorld(before.top - after.top, zoom),
+    }
     totals.set(el, total)
 
     const ancestor = el.parentElement

@@ -17,6 +17,11 @@
 // validated against card rects; any route that would slice a card falls
 // back to the Manhattan router (core/route.ts). During a FLIP settle the
 // overlay briefly dims (nodes glide into routes that are already final).
+//
+// Zoom (DAG-only chrome): ctrl/cmd+wheel (and trackpad pinch) scales the
+// canvas about the cursor via a scale() transform on .dag-root-row;
+// space-drag / middle-drag pans; `0` fits, `1` is 100%; ?z= persists the
+// factor (core/zoom.ts holds the math, core/flip.ts the gBCR normalization).
 
 import {
   createContext,
@@ -46,6 +51,7 @@ import { LAYOUT_MODES, DEFAULT_LAYOUT_MODE, layoutMode } from '@core/layouts'
 import { resetStableLayout } from '@core/stable-layout'
 import { routeCross, roundedPath, polylineHitsRect, bezierRoute } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
+import { clampZoom, wheelZoom, zoomAtPoint, fitZoom, formatZoom, ZOOM_STEP } from '@core/zoom'
 
 interface DagCtx {
   store: WorkloadStore
@@ -404,6 +410,9 @@ export function DagView(props: { store: WorkloadStore }) {
   })
 
   // ── Viewport budget — the pack wraps inside it, nodes stay on screen ────
+  // (World-coordinate budget: zoom is a pure view transform and deliberately
+  // does NOT re-wrap the layout — same discipline as window resizes.)
+  const CANVAS_PAD = 24 // .dag-canvas padding (px)
   const [viewportW, setViewportW] = createSignal(
     typeof window !== 'undefined' ? Math.max(320, window.innerWidth) : Infinity,
   )
@@ -412,14 +421,170 @@ export function DagView(props: { store: WorkloadStore }) {
   )
   const measureViewport = (el: HTMLElement): void => {
     // The scroll container's client size minus the canvas padding (24px×2).
-    setViewportW(Math.max(320, el.clientWidth - 48))
-    setViewportH(Math.max(320, el.clientHeight - 48))
+    setViewportW(Math.max(320, el.clientWidth - 2 * CANVAS_PAD))
+    setViewportH(Math.max(320, el.clientHeight - 2 * CANVAS_PAD))
   }
+
+  // ── Zoom + pan (DAG-only chrome; ?z= persists the factor) ────────────────
+  // The canvas content scales via transform: scale(z) on .dag-root-row
+  // (transform-origin 0 0) inside a sizing box that carries the SCALED
+  // dimensions — the scroll area always matches the visual content, and
+  // normal scrolling keeps working at any zoom. Cards, the SVG edge
+  // overlay, halos and click targets all live INSIDE the transform, so
+  // their geometry stays mutually consistent for free; only gBCR consumers
+  // (core/flip.ts) normalize by the factor.
+  const zoom = (): number => props.store.zoom()
+  let scrollEl: HTMLDivElement | undefined
+
+  /** Cursor-anchored zoom step: apply the factor, then correct the scroll
+   *  so the world point under `client` stays put. Solid applies the signal
+   *  synchronously, so the scaled sizing box is final when we re-scroll. */
+  const zoomTo = (raw: number, client?: { x: number; y: number }): void => {
+    const el = scrollEl
+    const cur = untrack(zoom)
+    const next = clampZoom(raw) // the scroll math must see the stored value
+    if (!el || next === cur) return
+    const r = el.getBoundingClientRect()
+    const point = client
+      ? { x: client.x - r.left, y: client.y - r.top }
+      : { x: el.clientWidth / 2, y: el.clientHeight / 2 }
+    const s = zoomAtPoint({
+      zoom: cur,
+      nextZoom: next,
+      point,
+      scroll: { left: el.scrollLeft, top: el.scrollTop },
+      pad: CANVAS_PAD,
+    })
+    props.store.setZoom(next)
+    el.scrollLeft = s.left
+    el.scrollTop = s.top
+  }
+
+  /** Zoom-to-fit the visible node set (keyboard `0` / the ⤢ button). */
+  const fit = (): void => {
+    const el = scrollEl
+    if (!el) return
+    const size = untrack(layout).rootSize
+    props.store.setZoom(fitZoom(size, { w: viewportW(), h: viewportH() }))
+    el.scrollTo({ left: 0, top: 0 })
+  }
+
+  // Pan: space-drag or middle-drag scrolls the container (normal wheel /
+  // trackpad scrolling is untouched). A pan that actually moved suppresses
+  // the click so releasing over a card doesn't select it.
+  const [spaceHeld, setSpaceHeld] = createSignal(false)
+  const [panning, setPanning] = createSignal(false)
+  let panStart: { x: number; y: number; left: number; top: number } | null = null
+  let panMoved = false
+
+  const isEditable = (t: EventTarget | null): boolean => {
+    const el = t as HTMLElement | null
+    if (!el) return false
+    const tag = el.tagName
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+  }
+
+  onMount(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.code === 'Space') {
+        // Hold to arm the pan; swallow the page-scroll default.
+        setSpaceHeld(true)
+        e.preventDefault()
+        return
+      }
+      if (e.key === '0') {
+        fit()
+        e.preventDefault()
+      } else if (e.key === '1') {
+        zoomTo(1)
+        e.preventDefault()
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.code === 'Space') setSpaceHeld(false)
+    }
+    const onBlur = (): void => {
+      setSpaceHeld(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    onCleanup(() => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    })
+  })
+
   const scrollRef = (el: HTMLDivElement): void => {
+    scrollEl = el
     measureViewport(el)
     const vro = new ResizeObserver(() => measureViewport(el))
     vro.observe(el)
     onCleanup(() => vro.disconnect())
+
+    // ctrl/cmd+wheel and trackpad pinch (which arrives as ctrl+wheel) zoom
+    // about the cursor. Native listener: preventDefault needs passive:false.
+    const onWheel = (e: WheelEvent): void => {
+      if (!e.ctrlKey && !e.metaKey) return // plain scroll stays scroll
+      e.preventDefault()
+      zoomTo(wheelZoom(untrack(zoom), e.deltaY), { x: e.clientX, y: e.clientY })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+
+    const onPointerDown = (e: PointerEvent): void => {
+      const middle = e.button === 1
+      const spacePan = e.button === 0 && untrack(spaceHeld)
+      if (!middle && !spacePan) return
+      e.preventDefault()
+      e.stopPropagation()
+      panStart = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop }
+      panMoved = false
+      setPanning(true)
+      el.setPointerCapture(e.pointerId)
+    }
+    const onPointerMove = (e: PointerEvent): void => {
+      if (!panStart) return
+      const dx = e.clientX - panStart.x
+      const dy = e.clientY - panStart.y
+      if (Math.abs(dx) + Math.abs(dy) > 3) panMoved = true
+      el.scrollLeft = panStart.left - dx
+      el.scrollTop = panStart.top - dy
+    }
+    const endPan = (e: PointerEvent): void => {
+      if (!panStart) return
+      panStart = null
+      setPanning(false)
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+    }
+    // Capture phase so a space-drag never reaches card click handlers; the
+    // trailing click is swallowed only when the pointer actually panned.
+    const onClickCapture = (e: MouseEvent): void => {
+      if (!panMoved) return
+      panMoved = false
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    // Middle-button auto-scroll fires off mousedown's default — kill it too.
+    const onMouseDown = (e: MouseEvent): void => {
+      if (e.button === 1) e.preventDefault()
+    }
+    el.addEventListener('pointerdown', onPointerDown, true)
+    el.addEventListener('pointermove', onPointerMove)
+    el.addEventListener('pointerup', endPan)
+    el.addEventListener('pointercancel', endPan)
+    el.addEventListener('click', onClickCapture, true)
+    el.addEventListener('mousedown', onMouseDown)
+    onCleanup(() => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('pointerdown', onPointerDown, true)
+      el.removeEventListener('pointermove', onPointerMove)
+      el.removeEventListener('pointerup', endPan)
+      el.removeEventListener('pointercancel', endPan)
+      el.removeEventListener('click', onClickCapture, true)
+      el.removeEventListener('mousedown', onMouseDown)
+    })
   }
 
   // ── Layout (recomputes when the visible set, edges, sizes, or viewport
@@ -476,12 +641,19 @@ export function DagView(props: { store: WorkloadStore }) {
     // elements — pending hover state would stick (mouseleave never fires).
     props.store.setHoverNode(null)
     props.store.setHoverEdge(null)
-    withFlip(canvasEl, () => {
-      mutate()
-      // New cards exist in the DOM now; measure them synchronously so the
-      // layout that FLIP inverts against is final.
-      readSizes()
-    })
+    withFlip(
+      canvasEl,
+      () => {
+        mutate()
+        // New cards exist in the DOM now; measure them synchronously so the
+        // layout that FLIP inverts against is final.
+        readSizes()
+      },
+      // gBCR deltas come back scaled by the canvas zoom — normalize so the
+      // inversion is exact at any factor (the 0px-drift discipline holds
+      // at 0.5× too).
+      untrack(zoom),
+    )
     setSettling(true)
     clearTimeout(settleTimer)
     settleTimer = setTimeout(() => setSettling(false), FLIP_DURATION_MS + 60)
@@ -637,15 +809,66 @@ export function DagView(props: { store: WorkloadStore }) {
               </Show>
             </div>
           </Show>
-          <div class="dag-scroll" ref={scrollRef}>
+          <div class="dag-zoom-ctrl" data-zoom={formatZoom(zoom())}>
+            <button
+              type="button"
+              class="dag-zoom-out"
+              title="zoom out (ctrl/cmd+wheel)"
+              onClick={() => zoomTo(untrack(zoom) / ZOOM_STEP)}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              class="dag-zoom-level"
+              title="reset to 100% (key: 1)"
+              onClick={() => zoomTo(1)}
+            >
+              {Math.round(zoom() * 100)}%
+            </button>
+            <button
+              type="button"
+              class="dag-zoom-in"
+              title="zoom in (ctrl/cmd+wheel)"
+              onClick={() => zoomTo(untrack(zoom) * ZOOM_STEP)}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              class="dag-zoom-fit"
+              title="zoom to fit the visible nodes (key: 0)"
+              onClick={fit}
+            >
+              ⤢ fit
+            </button>
+          </div>
+          <div
+            class={`dag-scroll ${panning() ? 'panning' : spaceHeld() ? 'pannable' : ''}`}
+            ref={scrollRef}
+          >
             <div class="dag-canvas" ref={canvasEl}>
+              {/* Sizing box carries the SCALED dimensions so the scrollable
+                  area tracks the visual content at every zoom factor. */}
               <div
-                class="dag-root-row"
-                style={{ width: px(layout().rootSize.w), height: px(layout().rootSize.h) }}
+                class="dag-zoom-box"
+                style={{
+                  width: px(layout().rootSize.w * zoom()),
+                  height: px(layout().rootSize.h * zoom()),
+                }}
               >
-                <ZoneLayer />
-                <EdgeLayer settling={settling} />
-                <For each={flat()}>{(id) => <NodeCard id={id} />}</For>
+                <div
+                  class="dag-root-row"
+                  style={{
+                    width: px(layout().rootSize.w),
+                    height: px(layout().rootSize.h),
+                    transform: `scale(${zoom()})`,
+                  }}
+                >
+                  <ZoneLayer />
+                  <EdgeLayer settling={settling} />
+                  <For each={flat()}>{(id) => <NodeCard id={id} />}</For>
+                </div>
               </div>
             </div>
           </div>

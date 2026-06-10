@@ -16,11 +16,13 @@
 //                            key with `->` written as `~` so the deep link
 //                            stays human-pasteable (replace)
 //   ?arch=1                  show archived nodes (dimmed) (replace)
+//   ?z=<zoom>                DAG canvas zoom factor, clamped 0.2–2; omitted
+//                            at 1 (replace — zoom is a viewing preference)
 //
 // Design notes:
 //  * Defaults are NEVER serialized — the default state round-trips to "/".
-//  * Param order is deterministic: sel, open, hid, arch. Stable strings let
-//    tests do string equality on URLs.
+//  * Param order is deterministic: sel, open, hid, arch, z. Stable strings
+//    let tests do string equality on URLs.
 //  * UUIDs are URL-safe, so the open list is joined with literal commas
 //    (never percent-encoded) to keep deep links human-pasteable.
 //  * The query params are DESTINATION-INDEPENDENT: switching to /inbox keeps
@@ -30,6 +32,8 @@
 //    to "/" with a best-effort sel mapping. /inbox — removed in the v3
 //    single-view rebuild — is a REAL destination again as of the inbox
 //    re-add (facet 9341b8bd).
+
+import { parseZoom, formatZoom, ZOOM_DEFAULT } from './zoom'
 
 export type View = 'dag' | 'inbox'
 
@@ -44,10 +48,12 @@ export interface UrlState {
   hidden: string[]
   /** Reveal archived nodes/subtrees (dimmed). */
   showArchived: boolean
+  /** DAG canvas zoom factor (1 = 100%; clamped to 0.2–2 on parse). */
+  zoom: number
 }
 
 export function defaultUrlState(): UrlState {
-  return { view: 'dag', sel: null, open: [], hidden: [], showArchived: false }
+  return { view: 'dag', sel: null, open: [], hidden: [], showArchived: false, zoom: ZOOM_DEFAULT }
 }
 
 /**
@@ -124,12 +130,15 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 
   if (params.get('arch') === '1') state.showArchived = true
 
+  const z = parseZoom(params.get('z'))
+  if (z !== null) state.zoom = z
+
   return state
 }
 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
- * order (sel, open, hid, arch). Defaults are omitted; the default state
+ * order (sel, open, hid, arch, z). Defaults are omitted; the default state
  * serializes to "/" (or "/inbox" for the inbox destination).
  */
 export function serializeState(state: UrlState): string {
@@ -149,6 +158,10 @@ export function serializeState(state: UrlState): string {
   if (state.showArchived) {
     parts.push('arch=1')
   }
+  if (state.zoom !== ZOOM_DEFAULT) {
+    // 2-decimal canonical form keeps deep links clean (z=0.5, never z=0.5000001).
+    parts.push(`z=${formatZoom(state.zoom)}`)
+  }
   return parts.length === 0 ? base : `${base}?${parts.join('&')}`
 }
 
@@ -163,8 +176,8 @@ export type Transition = 'push' | 'replace' | 'none'
  *   * Identical -> none
  *   * view changed (DAG <-> Inbox) -> push
  *   * open set changed -> push
- *   * sel / hid / arch only -> replace (selection and edge-hiding are
- *     preferences, not navigation)
+ *   * sel / hid / arch / z only -> replace (selection, edge-hiding and zoom
+ *     are preferences, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const viewChanged = prev.view !== next.view
@@ -176,8 +189,16 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
     prev.hidden.some((k, i) => next.hidden[i] !== k)
   const selChanged = prev.sel !== next.sel
   const archChanged = prev.showArchived !== next.showArchived
+  const zoomChanged = prev.zoom !== next.zoom
 
-  if (!viewChanged && !openChanged && !hiddenChanged && !selChanged && !archChanged)
+  if (
+    !viewChanged &&
+    !openChanged &&
+    !hiddenChanged &&
+    !selChanged &&
+    !archChanged &&
+    !zoomChanged
+  )
     return 'none'
   if (viewChanged || openChanged) return 'push'
   return 'replace'

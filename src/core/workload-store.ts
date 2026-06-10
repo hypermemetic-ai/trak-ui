@@ -21,7 +21,7 @@
 //   * No polling: a manual refresh re-runs the bulk load.
 //
 // URL sync: hydrates from window.location on construction, writes back via
-// pushState (open-set changes = navigation) / replaceState (sel, hid, arch); a
+// pushState (open-set changes = navigation) / replaceState (sel, hid, arch, z); a
 // suppress flag guards the popstate -> store -> pushState loop. Carried
 // over from the pre-dag scope-store machinery.
 
@@ -58,6 +58,7 @@ import {
   type UrlState,
   type View,
 } from './url-state'
+import { clampZoom } from './zoom'
 
 export type RootState = 'discovering' | 'ready' | 'missing' | 'error'
 
@@ -93,6 +94,9 @@ export interface WorkloadStore {
   showArchived: Accessor<boolean>
   /** Edge keys (`up->down`) the user clicked away, in hide order. */
   hiddenEdges: Accessor<string[]>
+  /** DAG canvas zoom factor (clamped 0.2–2; persisted via ?z=). */
+  zoom: Accessor<number>
+  setZoom: (z: number) => void
   noteCounts: Accessor<Map<string, number>>
 
   /** Hover state for dependency-neighborhood highlighting. */
@@ -191,6 +195,8 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [selected, setSelected] = createSignal<string | null>(initial.sel)
   const [showArchived, setShowArchived] = createSignal(initial.showArchived)
   const [hiddenEdges, setHiddenEdges] = createSignal<string[]>(initial.hidden)
+  const [zoom, setZoomRaw] = createSignal<number>(initial.zoom)
+  const setZoom = (z: number): void => void setZoomRaw(clampZoom(z))
   const [noteCounts, setNoteCounts] = createSignal<Map<string, number>>(new Map())
   const [hoverNode, setHoverNode] = createSignal<string | null>(null)
   const [hoverEdge, setHoverEdge] = createSignal<string | null>(null)
@@ -372,6 +378,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     open: open(),
     hidden: hiddenEdges(),
     showArchived: showArchived(),
+    zoom: zoom(),
   })
 
   let suppressUrlWrite = false
@@ -411,6 +418,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       setOpen(next.open)
       setHiddenEdges(next.hidden)
       setShowArchived(next.showArchived)
+      setZoomRaw(next.zoom)
     })
     queueMicrotask(() => {
       suppressUrlWrite = false
@@ -560,6 +568,8 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     selected,
     showArchived,
     hiddenEdges,
+    zoom,
+    setZoom,
     noteCounts,
     hoverNode,
     hoverEdge,

@@ -330,6 +330,11 @@ body {
   min-width: 0;
 }
 
+/* Space-drag / middle-drag pan affordance. */
+.dag-scroll.pannable { cursor: grab; }
+.dag-scroll.panning { cursor: grabbing; }
+.dag-scroll.panning * { cursor: grabbing !important; }
+
 .dag-canvas {
   /* Sized by the dagre layout (the root-row carries explicit dimensions);
      wide graphs scroll horizontally, tall ones vertically. */
@@ -340,10 +345,19 @@ body {
   padding: 24px;
 }
 
+/* Zoom sizing box: carries rootSize × zoom so the scroll range tracks the
+   visual content; the root-row inside scales from the top-left corner. */
+.dag-zoom-box {
+  position: relative;
+}
+
 /* The single flat graph container — every visible card is positioned
-   absolutely from the layout result (core/layout.ts). */
+   absolutely from the layout result (core/layout.ts). Scaled as a unit by
+   the zoom transform (cards, zones and the SVG edge overlay all live
+   inside, so their relative geometry is zoom-invariant). */
 .dag-root-row {
   position: relative;
+  transform-origin: 0 0;
 }
 
 /* DagView column: open-strip above the scrollable canvas. */
@@ -353,6 +367,45 @@ body {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* ─── Zoom controls (DAG-only chrome) ────────────────────────────────────── */
+
+.dag-zoom-ctrl {
+  position: absolute;
+  bottom: 14px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  background: rgba(22, 27, 34, 0.92);
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.dag-zoom-ctrl button {
+  background: transparent;
+  color: #8b949e;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.dag-zoom-ctrl button:hover { color: #c9d1d9; background: #21262d; }
+
+.dag-zoom-level {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.dag-zoom-fit {
+  border-left: 1px solid #30363d !important;
+  border-radius: 0 6px 6px 0 !important;
 }
 
 /* ─── DAG-LAB layout switcher ────────────────────────────────────────────── */
