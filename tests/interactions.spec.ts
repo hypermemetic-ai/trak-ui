@@ -31,10 +31,10 @@ async function ensureLoggedIn(page: Page): Promise<void> {
 }
 
 async function boot(page: Page, path = '/'): Promise<void> {
-  // Pin login to the legacy path (live trak is pre-cutover and rejects the
-  // idp's RS256 tokens) — the same network-layer abort oidc.spec flow A
-  // uses, deterministic whether or not a plexus-idp is running.
-  await page.route('**/oauth/token', (route) => route.abort('connectionrefused'))
+  // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
+  // idp's RS256 tokens — legacy identity.login still mints HS256 but every
+  // authed call rejects it, so the form's idp-first path is the one that
+  // logs in. (The old legacy-pinning abort would now break login entirely.)
   await page.goto(path)
   await ensureLoggedIn(page)
   await page.waitForTimeout(400) // first measure pass

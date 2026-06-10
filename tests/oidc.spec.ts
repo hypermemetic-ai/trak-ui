@@ -3,16 +3,15 @@
 // Mode detection is per-login: the form first POSTs the plexus-idp
 // password grant; only an UNREACHABLE idp falls back to trak's legacy
 // identity.login. Two flows:
-//   A. legacy fallback — the pre-cutover reality. The idp call is aborted
-//      at the network layer (deterministic regardless of whether an idp
-//      happens to be running), login proceeds against live trak, and the
-//      header indicator reads "legacy". Wrong password still errors inline.
+//   A. legacy fallback under an idp outage — POST-cutover reality (verified
+//      live 2026-06-10): trak only accepts RS256 tokens, so the fallback's
+//      HS256 token bounces on the authed identity probe and login fails
+//      with an inline error instead of minting a fake session. The idp call
+//      is aborted at the network layer to simulate the outage.
 //   B. idp mode — SKIPPED unless plexus-idp is live on :4460/:4461.
 //      Registers a throwaway idp user over RPC, logs in through the real
 //      form, and asserts the token-ACQUISITION path only: RS256 token in
 //      the legacy storage slots, refresh token kept, indicator "oidc".
-//      (Pre-cutover trak does not accept RS256 — trak acceptance is
-//      deliberately NOT asserted.)
 //
 // Assumes vite on :3300 (playwright.config.ts) and trak live on :44107.
 // No trak writes at all in this suite.
@@ -56,9 +55,9 @@ async function registerIdpUser(username: string, password: string): Promise<void
   }
 }
 
-// ─── flow A: legacy fallback (pre-cutover reality) ──────────────────────────
+// ─── flow A: legacy fallback under an idp outage (post-cutover) ─────────────
 
-test('flow A: idp unreachable → legacy identity.login against trak, indicator "legacy"', async ({
+test('flow A: idp unreachable → legacy fallback cannot mint a session (trak is RS256-only), inline error', async ({
   page,
 }) => {
   await makeIdpUnreachable(page)
@@ -67,21 +66,20 @@ test('flow A: idp unreachable → legacy identity.login against trak, indicator 
   const username = page.getByPlaceholder(/username/i)
   await expect(username).toBeVisible({ timeout: 10000 })
 
-  // Wrong password surfaces inline exactly as today (from the legacy path).
+  // Wrong password surfaces inline exactly as before (from the legacy path).
   await username.fill('ben')
   await page.getByPlaceholder(/password/i).fill('definitely-wrong')
   await page.getByRole('button', { name: /login/i }).click()
   await expect(page.locator('.login-form .error')).toBeVisible({ timeout: 15000 })
 
-  // Correct credentials log in via the fallback.
+  // Correct credentials reach the fallback, which mints an HS256 token —
+  // but post-cutover trak rejects it on the authed identity probe, so the
+  // app surfaces an inline error and STAYS logged out (no fake session).
   await page.getByPlaceholder(/password/i).fill('test123')
   await page.getByRole('button', { name: /login/i }).click()
-  await page.waitForSelector('.dag-node', { timeout: 30000 })
-
-  const user = page.locator('.app-header .user')
-  await expect(user).toHaveAttribute('data-auth-mode', 'legacy')
-  await expect(user).toHaveAttribute('title', 'auth: legacy')
-  expect(await page.evaluate(() => localStorage.getItem('trak.authMode'))).toBe('legacy')
+  await expect(page.locator('.login-form .error')).toBeVisible({ timeout: 15000 })
+  await expect(page.locator('.app-header')).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('trak.token'))).toBeNull()
   await page.screenshot({ path: 'tests/screenshots/oidc-flowA-legacy-fallback.png' })
 })
 

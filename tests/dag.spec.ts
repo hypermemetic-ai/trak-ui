@@ -23,10 +23,10 @@ mkdirSync(SHOTS, { recursive: true })
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 async function boot(page: Page, path = '/'): Promise<void> {
-  // Pin login to the legacy path (live trak is pre-cutover and rejects the
-  // idp's RS256 tokens) — the same network-layer abort oidc.spec flow A
-  // uses, deterministic whether or not a plexus-idp is running.
-  await page.route('**/oauth/token', (route) => route.abort('connectionrefused'))
+  // Post-cutover reality (verified live 2026-06-10): trak accepts ONLY the
+  // idp's RS256 tokens — legacy identity.login still mints HS256 but every
+  // authed call rejects it, so the form's idp-first path is the one that
+  // logs in. (The old legacy-pinning abort would now break login entirely.)
   await page.goto(path)
   const username = page.getByPlaceholder(/username/i)
   if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {
@@ -71,17 +71,24 @@ async function childIds(page: Page, id: string): Promise<string[]> {
 async function rpcClients() {
   const { PlexusRpcClient } = await import('../src/lib/trak/transport')
   const { createFacetClient } = await import('../src/lib/trak/facet/client')
-  const { createIdentityClient } = await import('../src/lib/trak/identity/client')
   const { createDiscussClient } = await import('../src/lib/trak/discuss/client')
 
   const url = 'ws://127.0.0.1:44107'
-  const anon = new PlexusRpcClient({ backend: 'trak', url })
-  let token: string | null = null
-  for await (const ev of createIdentityClient(anon).login('test123', 'ben')) {
-    if (ev.type === 'login_success') token = ev.accessToken
-  }
-  anon.disconnect()
-  if (!token) throw new Error('node-side login failed')
+  // Node-side auth ALSO goes through the idp: trak rejects HS256 tokens
+  // post-cutover, so identity.login can no longer mint usable credentials.
+  const res = await fetch('http://127.0.0.1:4461/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      username: 'ben',
+      password: 'test123',
+      audience: 'plexus:trak',
+    }),
+  })
+  if (!res.ok) throw new Error(`idp token grant failed: HTTP ${res.status}`)
+  const token = ((await res.json()) as { access_token?: string }).access_token
+  if (!token) throw new Error('idp grant returned no access_token')
 
   const rpc = new PlexusRpcClient({ backend: 'trak', url, authToken: token })
   return {
@@ -432,7 +439,9 @@ test('flow 8: ?sel + ?open deep link reproduces the exact working set', async ({
   expect(new URL(page.url()).searchParams.get('sel')).toBe(te)
   await expect(page.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
 
+  // /inbox is a REAL destination again (inbox re-add) — it stays put and
+  // renders the approval inbox instead of redirecting home.
   await page.goto('/inbox')
-  await page.waitForSelector('.dag-node', { timeout: 30000 })
-  expect(new URL(page.url()).pathname).toBe('/')
+  await page.waitForSelector('.inbox-view', { timeout: 30000 })
+  expect(new URL(page.url()).pathname).toBe('/inbox')
 })
