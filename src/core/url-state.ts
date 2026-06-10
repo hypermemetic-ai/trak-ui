@@ -4,11 +4,14 @@
 // navigable state. workload-store wires it into the live signals; no
 // component imports from here directly.
 //
-// v4 shape — TWO destinations sharing one query contract:
+// v5 shape — THREE destinations sharing one query contract. The Dossier
+// (TE-8, the bake-off winner) is the PRIMARY destination and the default:
 //
-//   /                        the Workload execution DAG (the default)
+//   /                        the Workload root's dossier (the default)
+//   /f/<facetId>             a facet's dossier (per-facet document page)
+//   /dag                     the Workload execution DAG canvas
 //   /inbox                   the approval inbox (pending queue)
-//   ?sel=<facetId>           selected facet -> side panel (replace)
+//   ?sel=<facetId>           selected facet -> DAG side panel (replace)
 //   ?open=<id,id,...>        expanded node set, comma-joined, order = the
 //                            order boxes were opened (push: expansion is
 //                            navigation into a working set)
@@ -25,22 +28,26 @@
 //    let tests do string equality on URLs.
 //  * UUIDs are URL-safe, so the open list is joined with literal commas
 //    (never percent-encoded) to keep deep links human-pasteable.
-//  * The query params are DESTINATION-INDEPENDENT: switching to /inbox keeps
-//    the DAG's working set (sel/open/hid/arch) in the URL, so flipping back
-//    restores it exactly.
-//  * Legacy v2 routes (/b/<id>) and v1 queries (?scope&view&focal) redirect
-//    to "/" with a best-effort sel mapping. /inbox — removed in the v3
+//  * The query params are DESTINATION-INDEPENDENT: switching to /inbox or a
+//    dossier keeps the DAG's working set (sel/open/hid/arch/z) in the URL,
+//    so flipping back restores it exactly.
+//  * Legacy v2 routes (/b/<id>) and v1 queries (?scope&view&focal) carried
+//    a CANVAS selection — they map to the /dag destination with ?sel so the
+//    old links keep meaning what they meant. /inbox — removed in the v3
 //    single-view rebuild — is a REAL destination again as of the inbox
 //    re-add (facet 9341b8bd).
 
 import { parseZoom, formatZoom, ZOOM_DEFAULT } from './zoom'
 
-export type View = 'dag' | 'inbox'
+export type View = 'dossier' | 'dag' | 'inbox'
 
 export interface UrlState {
-  /** Which destination is showing: the execution DAG or the approval inbox. */
+  /** Which destination is showing: the dossier (primary), the execution DAG
+   *  canvas, or the approval inbox. */
   view: View
-  /** Selected facet id (drives the side panel). */
+  /** Dossier facet id (/f/<id>); null = the Workload root's dossier. */
+  doc: string | null
+  /** Selected facet id (drives the DAG side panel). */
   sel: string | null
   /** Expanded node ids, in the order they were opened. */
   open: string[]
@@ -53,21 +60,30 @@ export interface UrlState {
 }
 
 export function defaultUrlState(): UrlState {
-  return { view: 'dag', sel: null, open: [], hidden: [], showArchived: false, zoom: ZOOM_DEFAULT }
+  return {
+    view: 'dossier',
+    doc: null,
+    sel: null,
+    open: [],
+    hidden: [],
+    showArchived: false,
+    zoom: ZOOM_DEFAULT,
+  }
 }
 
 /**
  * Parse a pathname + query string into UrlState.
  *
- * Accepts search strings with or without the leading `?`. "/inbox" is the
- * approval inbox; every other pathname is the DAG — unknown paths behave
- * like "/". Legacy paths/queries map their old selection notion onto ?sel
- * best-effort:
+ * Accepts search strings with or without the leading `?`. "/dag" is the
+ * execution-DAG canvas, "/inbox" the approval inbox, "/f/<id>" a facet's
+ * dossier; every other pathname is the Workload dossier — unknown paths
+ * behave like "/". Legacy paths/queries carried a CANVAS selection, so
+ * they land on the /dag destination with ?sel best-effort:
  *
- *   /b/<facetId>      -> /?sel=<id>   (old scope root becomes the selection)
- *   ?focal=<id>       -> sel=<id>     (v1)
- *   ?scope=a,b,c      -> sel=c        (v1, last scope segment; focal wins)
- *   ?sel=<id>         -> sel=<id>     (v2 param name is unchanged)
+ *   /b/<facetId>      -> /dag?sel=<id> (old scope root becomes the selection)
+ *   ?focal=<id>       -> /dag, sel=<id>  (v1)
+ *   ?scope=a,b,c      -> /dag, sel=c     (v1, last scope segment; focal wins)
+ *   ?sel=<id>         -> sel=<id>        (v2+ param name is unchanged)
  */
 export function parseLocation(pathname: string, searchString: string): UrlState {
   const state = defaultUrlState()
@@ -78,25 +94,44 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
   let path = pathname || '/'
   if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
 
-  // The approval inbox destination.
+  // Destinations.
   if (path === '/inbox') state.view = 'inbox'
-
-  // Legacy v2 scope route: /b/<facetId> — the scope root becomes ?sel.
-  if (path.startsWith('/b/')) {
-    const seg = decodeURIComponent(path.slice('/b/'.length))
-    if (seg.length > 0) state.sel = seg
+  if (path === '/dag') state.view = 'dag'
+  if (path.startsWith('/f/')) {
+    const seg = decodeURIComponent(path.slice('/f/'.length))
+    if (seg.length > 0) {
+      state.view = 'dossier'
+      state.doc = seg
+    }
   }
 
-  // Legacy v1 query params (work on any path, like the old shim did).
+  // Legacy v2 scope route: /b/<facetId> — the scope root becomes a canvas
+  // selection (the old "/" destination IS today's /dag).
+  if (path.startsWith('/b/')) {
+    const seg = decodeURIComponent(path.slice('/b/'.length))
+    if (seg.length > 0) {
+      state.view = 'dag'
+      state.sel = seg
+    }
+  }
+
+  // Legacy v1 query params — these deep-linked the canvas. They only steer
+  // the destination when the path didn't already choose one.
+  const pathChoseDest =
+    path === '/inbox' || path === '/dag' || path.startsWith('/f/') || path.startsWith('/b/')
   const focal = params.get('focal')
   if (focal && focal.length > 0) {
+    if (!pathChoseDest) state.view = 'dag'
     state.sel = focal
   } else if (params.has('scope')) {
     const ids = (params.get('scope') ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s.length > 0)
-    if (ids.length > 0) state.sel = ids[ids.length - 1]!
+    if (ids.length > 0) {
+      if (!pathChoseDest) state.view = 'dag'
+      state.sel = ids[ids.length - 1]!
+    }
   }
 
   // Canonical v3 params (sel overrides any legacy mapping).
@@ -139,10 +174,18 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
  * order (sel, open, hid, arch, z). Defaults are omitted; the default state
- * serializes to "/" (or "/inbox" for the inbox destination).
+ * serializes to "/" (the Workload dossier). Destinations: "/f/<id>" for a
+ * facet dossier, "/dag" for the canvas, "/inbox" for the inbox.
  */
 export function serializeState(state: UrlState): string {
-  const base = state.view === 'inbox' ? '/inbox' : '/'
+  const base =
+    state.view === 'inbox'
+      ? '/inbox'
+      : state.view === 'dag'
+        ? '/dag'
+        : state.doc
+          ? `/f/${encodeURIComponent(state.doc)}`
+          : '/'
   const parts: string[] = []
   if (state.sel !== null && state.sel.length > 0) {
     parts.push(`sel=${encodeURIComponent(state.sel)}`)
@@ -170,17 +213,19 @@ export type Transition = 'push' | 'replace' | 'none'
 /**
  * Decide which History API method to use for a state transition.
  *
- * Policy: switching destinations and expanding/collapsing boxes are the
- * primary navigation — the back button walks destinations and the expansion
- * history.
+ * Policy: switching destinations, descending between dossiers, and
+ * expanding/collapsing boxes are the primary navigation — the back button
+ * walks destinations, the dossier trail, and the expansion history.
  *   * Identical -> none
- *   * view changed (DAG <-> Inbox) -> push
+ *   * view changed (Dossier <-> DAG <-> Inbox) -> push
+ *   * doc changed (dossier descent / crumbs) -> push
  *   * open set changed -> push
  *   * sel / hid / arch / z only -> replace (selection, edge-hiding and zoom
  *     are preferences, not navigation)
  */
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const viewChanged = prev.view !== next.view
+  const docChanged = prev.doc !== next.doc
   const openChanged =
     prev.open.length !== next.open.length ||
     prev.open.some((id, i) => next.open[i] !== id)
@@ -193,6 +238,7 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
 
   if (
     !viewChanged &&
+    !docChanged &&
     !openChanged &&
     !hiddenChanged &&
     !selChanged &&
@@ -200,6 +246,6 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
     !zoomChanged
   )
     return 'none'
-  if (viewChanged || openChanged) return 'push'
+  if (viewChanged || docChanged || openChanged) return 'push'
   return 'replace'
 }

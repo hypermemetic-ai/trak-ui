@@ -1,0 +1,362 @@
+// Pure logic for the Dossier document view (TE-8) — the winning design from
+// the ten-design bake-off (trak-gallery/designs/01-dossier.html), rebuilt
+// idiomatically on this repo's types.
+//
+// Framework-free and DOM-free — everything here is bun-testable. The
+// DossierView component wires these into SolidJS memos.
+//
+// Owns:
+//   * the status → pastel-group mapping (the prototype's design language:
+//     #cfe2f3 active / #fff2cc queued / #d9ead3 done / #f4cccc closed)
+//   * subtree progress rollup (done / total descendants)
+//   * the embedded Execution DAG layout (dagre over a scope's children,
+//     every edge kind preserved)
+//   * dependency-prose grouping (blocked by / depends on / blocks /
+//     needed by / relates / duplicates)
+//   * title helpers (codeOf / wrapLabel / shortId)
+
+import dagre from '@dagrejs/dagre'
+import type { DagEdge, DagIndex, DagNode } from './dag'
+import type { Pt } from './layout'
+
+// ─── Status groups (the pastel palette is the spec) ─────────────────────────
+
+export type StatusGroup = 'active' | 'queued' | 'done' | 'closed' | 'partial'
+
+export interface StatusGroupInfo {
+  hex: string
+  label: string
+}
+
+export const STATUS_GROUPS: Record<StatusGroup, StatusGroupInfo> = {
+  active: { hex: '#cfe2f3', label: 'Active' },
+  queued: { hex: '#fff2cc', label: 'Queued' },
+  done: { hex: '#d9ead3', label: 'Done' },
+  closed: { hex: '#f4cccc', label: 'Closed' },
+  partial: { hex: '#d0e0e3', label: 'Partial' },
+}
+
+export const STATUS_GROUP_IDS = Object.keys(STATUS_GROUPS) as StatusGroup[]
+
+/** Free-text status → pastel group. Identical to the prototype's `grp()`
+ *  with this repo's statuses folded in (ready = approved-to-start = queued;
+ *  archived reads as closed). Unknown statuses read as queued. */
+export function statusGroup(status: string): StatusGroup {
+  switch (status.toLowerCase()) {
+    case 'active':
+    case 'open':
+    case 'epic':
+      return 'active'
+    case 'pending':
+    case 'new':
+    case 'undecided':
+    case 'ready':
+      return 'queued'
+    case 'done':
+    case 'complete':
+      return 'done'
+    case 'canceled':
+    case 'cancelled':
+    case 'superseded':
+    case 'archived':
+      return 'closed'
+    case 'partial':
+      return 'partial'
+    default:
+      return 'queued'
+  }
+}
+
+export function statusHex(status: string): string {
+  return STATUS_GROUPS[statusGroup(status)].hex
+}
+
+// ─── Subtree progress rollup ────────────────────────────────────────────────
+
+export interface SubtreeProgress {
+  done: number
+  total: number
+}
+
+/**
+ * done / total over ALL descendants of `id` (the node itself excluded).
+ * "done" means the status maps to the done group (done/complete) — closed
+ * statuses (canceled/superseded) count in the total but not as done, same
+ * as the prototype. Archived nodes hide their entire subtree elsewhere in
+ * the app, so they (and their descendants) are excluded here too.
+ * Cycle-safe.
+ */
+export function subtreeProgress(index: DagIndex, id: string): SubtreeProgress {
+  let done = 0
+  let total = 0
+  const seen = new Set<string>([id])
+  const walk = (nid: string): void => {
+    for (const k of index.childrenOf.get(nid) ?? []) {
+      if (seen.has(k.id)) continue
+      seen.add(k.id)
+      if (k.status.toLowerCase() === 'archived') continue
+      total += 1
+      if (statusGroup(k.status) === 'done') done += 1
+      walk(k.id)
+    }
+  }
+  walk(id)
+  return { done, total }
+}
+
+// ─── Title helpers ──────────────────────────────────────────────────────────
+
+/** Short display code: the "CODE — long title" prefix when present, else a
+ *  truncated title. (Transplanted from the prototype.) */
+export function codeOf(title: string): string {
+  const m = title.split(' — ')
+  if (m.length > 1 && m[0]!.length <= 34) return m[0]!
+  return title.length > 30 ? title.slice(0, 28) + '…' : title
+}
+
+export const shortId = (id: string): string => id.slice(0, 8)
+
+/** Wrap a label into at most 3 lines of ~`max` chars; the 3rd line carries
+ *  the (truncated) remainder. (Transplanted from the prototype.) */
+export function wrapLabel(text: string, max: number): string[] {
+  const words = text.split(/\s+/)
+  const lines: string[] = []
+  let line = ''
+  for (let wi = 0; wi < words.length; wi++) {
+    const w = words[wi]!
+    if ((line + ' ' + w).trim().length > max && line) {
+      lines.push(line)
+      line = w
+    } else {
+      line = (line + ' ' + w).trim()
+    }
+    if (lines.length === 2) {
+      const rest = [w, ...words.slice(wi + 1)].join(' ')
+      lines.push(rest.length > max ? rest.slice(0, max - 1) + '…' : rest)
+      return lines
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
+// ─── Intra-scope edges ──────────────────────────────────────────────────────
+
+/**
+ * Edges with BOTH endpoints inside the scope (a parent's direct children),
+ * self-loops dropped, deduped: relates_to is undirected (one edge per pair),
+ * everything else dedupes per (kind, from, to). Every kind is preserved —
+ * the embedded DAG renders depends_on / blocks / relates_to / duplicates
+ * distinctly.
+ */
+export function scopeEdges(
+  childIds: ReadonlySet<string>,
+  edges: readonly DagEdge[],
+): DagEdge[] {
+  const seen = new Set<string>()
+  const out: DagEdge[] = []
+  for (const e of edges) {
+    if (e.fromId === e.toId) continue
+    if (!childIds.has(e.fromId) || !childIds.has(e.toId)) continue
+    const key =
+      e.kind === 'relates_to'
+        ? 'r:' + [e.fromId, e.toId].sort().join('|')
+        : `${e.kind}:${e.fromId}|${e.toId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(e)
+  }
+  return out
+}
+
+// ─── Embedded Execution DAG layout (dagre) ──────────────────────────────────
+
+export interface ScopeDagNode {
+  id: string
+  /** Top-left corner. */
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Wrapped label lines (codeOf, ≤3 lines). */
+  lines: string[]
+}
+
+export interface ScopeDagEdge {
+  key: string
+  fromId: string
+  toId: string
+  kind: string
+  points: Pt[]
+  /** Center of the edge label, when dagre placed one. */
+  labelX: number | null
+  labelY: number | null
+}
+
+export interface ScopeDagLayout {
+  width: number
+  height: number
+  nodes: ScopeDagNode[]
+  edges: ScopeDagEdge[]
+}
+
+/**
+ * Auto-layout a scope's direct children plus their interdependencies —
+ * the prototype's buildDagSVG, returning geometry instead of an SVG string
+ * so the component renders it idiomatically. Returns null for a leaf scope.
+ */
+export function layoutScopeDag(
+  kids: readonly Pick<DagNode, 'id' | 'title'>[],
+  edges: readonly DagEdge[],
+): ScopeDagLayout | null {
+  if (kids.length === 0) return null
+  const kidSet = new Set(kids.map((k) => k.id))
+  const scoped = scopeEdges(kidSet, edges)
+
+  const g = new dagre.graphlib.Graph({ multigraph: true })
+  g.setGraph({ rankdir: 'TB', nodesep: 22, ranksep: 48, marginx: 16, marginy: 18, edgesep: 12 })
+  g.setDefaultEdgeLabel(() => ({}))
+
+  for (const k of kids) {
+    const lines = wrapLabel(codeOf(k.title), 20)
+    const w = Math.max(...lines.map((l) => l.length)) * 6.6 + 26
+    const h = lines.length * 14 + 26
+    g.setNode(k.id, { width: Math.max(w, 64), height: h, lines })
+  }
+  scoped.forEach((e, i) =>
+    g.setEdge(e.fromId, e.toId, { width: 52, height: 12, labelpos: 'c', e }, 'e' + i),
+  )
+  dagre.layout(g)
+
+  const gi = g.graph() as { width?: number; height?: number }
+  const width = Math.max(Math.ceil(gi.width ?? 0), 80)
+  const height = Math.max(Math.ceil(gi.height ?? 0), 60)
+
+  const nodes: ScopeDagNode[] = g.nodes().map((nid) => {
+    const nd = g.node(nid) as unknown as {
+      x: number
+      y: number
+      width: number
+      height: number
+      lines: string[]
+    }
+    return {
+      id: nid,
+      x: nd.x - nd.width / 2,
+      y: nd.y - nd.height / 2,
+      w: nd.width,
+      h: nd.height,
+      lines: nd.lines,
+    }
+  })
+
+  const outEdges: ScopeDagEdge[] = g.edges().map((ek, i) => {
+    const ed = g.edge(ek) as unknown as {
+      points: Pt[]
+      x?: number
+      y?: number
+      e: DagEdge
+    }
+    return {
+      key: `${ed.e.kind}:${ed.e.fromId}->${ed.e.toId}#${i}`,
+      fromId: ed.e.fromId,
+      toId: ed.e.toId,
+      kind: ed.e.kind,
+      points: ed.points ?? [],
+      labelX: ed.x ?? null,
+      labelY: ed.y ?? null,
+    }
+  })
+
+  return { width, height, nodes, edges: outEdges }
+}
+
+/** Quadratic-smoothed SVG path through dagre's edge points (the prototype's
+ *  pathFrom). */
+export function smoothPath(points: readonly Pt[]): string {
+  if (points.length < 2) return ''
+  let d = `M${points[0]!.x},${points[0]!.y}`
+  if (points.length === 2) return d + `L${points[1]!.x},${points[1]!.y}`
+  for (let i = 1; i < points.length - 1; i++) {
+    const mx = (points[i]!.x + points[i + 1]!.x) / 2
+    const my = (points[i]!.y + points[i + 1]!.y) / 2
+    d += `Q${points[i]!.x},${points[i]!.y} ${mx},${my}`
+  }
+  const last = points[points.length - 1]!
+  d += `L${last.x},${last.y}`
+  return d
+}
+
+// ─── Dependencies prose grouping ────────────────────────────────────────────
+
+export interface DepRef {
+  otherId: string
+  /** The other endpoint is not in the loaded Workload subtree. */
+  external: boolean
+}
+
+export interface DepGroups {
+  blockedBy: DepRef[]
+  dependsOn: DepRef[]
+  blocks: DepRef[]
+  neededBy: DepRef[]
+  relates: DepRef[]
+  duplicates: DepRef[]
+}
+
+export function emptyDepGroups(): DepGroups {
+  return { blockedBy: [], dependsOn: [], blocks: [], neededBy: [], relates: [], duplicates: [] }
+}
+
+/**
+ * Group a node's own edges by verb, both directions:
+ *   * depends_on out → "depends on", in → "needed by"
+ *   * blocks out → "blocks", in → "blocked by"
+ *   * relates_to → "relates" (undirected, deduped per other endpoint)
+ *   * duplicates / anything else → "duplicates" bucket for duplicates,
+ *     relates for unknown kinds (prose stays honest without exploding).
+ * `knows` marks refs as external when the endpoint is outside the loaded set.
+ */
+export function depGroups(
+  id: string,
+  edges: readonly DagEdge[],
+  knows: (otherId: string) => boolean,
+): DepGroups {
+  const groups = emptyDepGroups()
+  const relSeen = new Set<string>()
+  for (const e of edges) {
+    if (e.fromId !== id && e.toId !== id) continue
+    if (e.fromId === e.toId) continue
+    const out = e.fromId === id
+    const otherId = out ? e.toId : e.fromId
+    const ref: DepRef = { otherId, external: !knows(otherId) }
+    switch (e.kind) {
+      case 'depends_on':
+        ;(out ? groups.dependsOn : groups.neededBy).push(ref)
+        break
+      case 'blocks':
+        ;(out ? groups.blocks : groups.blockedBy).push(ref)
+        break
+      case 'duplicates':
+        groups.duplicates.push(ref)
+        break
+      default: {
+        if (relSeen.has(otherId)) break
+        relSeen.add(otherId)
+        groups.relates.push(ref)
+      }
+    }
+  }
+  return groups
+}
+
+export function hasAnyDeps(g: DepGroups): boolean {
+  return (
+    g.blockedBy.length > 0 ||
+    g.dependsOn.length > 0 ||
+    g.blocks.length > 0 ||
+    g.neededBy.length > 0 ||
+    g.relates.length > 0 ||
+    g.duplicates.length > 0
+  )
+}

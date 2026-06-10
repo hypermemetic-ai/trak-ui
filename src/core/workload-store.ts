@@ -86,9 +86,15 @@ export interface WorkloadStore {
    *  Everything else with a non-terminal status reads as ready/next. */
   blocked: Accessor<Set<string>>
 
-  /** Which destination is showing: the DAG canvas or the approval inbox. */
+  /** Which destination is showing: the dossier (primary), the DAG canvas,
+   *  or the approval inbox. */
   view: Accessor<View>
   setView: (v: View) => void
+  /** Dossier facet id (/f/<id>); null = the Workload root's dossier. */
+  doc: Accessor<string | null>
+  /** Navigate to a facet's dossier (TE-8). null (or the root id itself)
+   *  lands on the Workload root's dossier at "/". */
+  openDossier: (id: string | null) => void
   /** Cross-navigation: land on the DAG with `id` selected (the ancestor
    *  auto-reveal expands the containment chain so the node is visible). */
   openInDag: (id: string) => void
@@ -196,6 +202,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [facets, setFacets] = createSignal<Map<string, DagNode>>(new Map())
   const [edges, setEdges] = createSignal<DagEdge[]>([])
   const [view, setView] = createSignal<View>(initial.view)
+  const [doc, setDoc] = createSignal<string | null>(initial.doc)
   const [open, setOpen] = createSignal<string[]>(initial.open)
   const [selected, setSelected] = createSignal<string | null>(initial.sel)
   const [showArchived, setShowArchived] = createSignal(initial.showArchived)
@@ -386,6 +393,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   // ── URL sync (history machinery carried over from the old scope-store) ──
   const currentUrlState = (): UrlState => ({
     view: view(),
+    doc: doc(),
     sel: selected(),
     open: open(),
     hidden: hiddenEdges(),
@@ -426,6 +434,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     suppressUrlWrite = true
     batch(() => {
       setView(next.view)
+      setDoc(next.doc)
       setSelected(next.sel)
       setOpen(next.open)
       setHiddenEdges(next.hidden)
@@ -498,11 +507,21 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     else expand(id)
   }
 
-  // ── Cross-navigation (inbox -> DAG) ──────────────────────────────────────
+  // ── Cross-navigation (inbox/dossier -> DAG) ──────────────────────────────
   const openInDag = (id: string): void => {
     batch(() => {
       setView('dag')
       setSelected(id)
+    })
+  }
+
+  // ── Dossier navigation (TE-8) ─────────────────────────────────────────────
+  // The Workload root's dossier is canonical at "/" — navigating to the root
+  // id itself normalizes to doc=null so the default state round-trips.
+  const openDossier = (id: string | null): void => {
+    batch(() => {
+      setView('dossier')
+      setDoc(id && id !== untrack(rootId) ? id : null)
     })
   }
 
@@ -575,6 +594,8 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     blocked,
     view,
     setView,
+    doc,
+    openDossier,
     openInDag,
     open,
     openSet,

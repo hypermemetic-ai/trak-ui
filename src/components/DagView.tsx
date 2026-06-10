@@ -161,7 +161,10 @@ function NodeCard(props: { id: string }) {
       data-flip-id={`node:${props.id}`}
       data-node-anchor={props.id}
       data-node-id={props.id}
-      onClick={() => store.setSelected(props.id)}
+      // TE-8 cross-link: a card body click opens the facet's DOSSIER (the
+      // primary document page). The ?sel side panel remains for deep links
+      // and inbox/dossier → canvas jumps.
+      onClick={() => store.openDossier(props.id)}
       onMouseEnter={() => store.setHoverNode(props.id)}
       onMouseLeave={() => store.setHoverNode(null)}
     >

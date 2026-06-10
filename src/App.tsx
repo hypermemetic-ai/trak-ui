@@ -1,4 +1,14 @@
-import { createSignal, createMemo, createEffect, For, Show, onMount, onCleanup } from 'solid-js'
+import {
+  createSignal,
+  createMemo,
+  createEffect,
+  For,
+  Show,
+  Switch,
+  Match,
+  onMount,
+  onCleanup,
+} from 'solid-js'
 import { connect, type TrakConnection } from './core/connection'
 import {
   loadAuth,
@@ -29,6 +39,7 @@ import { LoginForm } from './components/LoginForm'
 import { DagView } from './components/DagView'
 import { DagPanel } from './components/DagPanel'
 import { InboxView } from './components/InboxView'
+import { DossierView } from './components/DossierView'
 
 // Same-origin WebSocket via the vite proxy — see vite.config.ts. This puts
 // the WS on the page's origin so the access_token cookie flows on upgrade.
@@ -337,10 +348,18 @@ export function App() {
         </Show>
         <header class="app-header">
           <span class="brand">trak · workload</span>
-          {/* Two destinations: the execution DAG and the approval inbox.
-              The badge is the live pending count (loads right after login,
-              before the inbox is ever opened). */}
+          {/* Three destinations: the Workload dossier (TE-8, primary), the
+              execution-DAG canvas, and the approval inbox. The badge is the
+              live pending count (loads right after login, before the inbox
+              is ever opened). */}
           <nav class="app-nav">
+            <button
+              type="button"
+              class={`app-nav-link ${store()!.view() === 'dossier' ? 'active' : ''}`}
+              onClick={() => store()!.openDossier(null)}
+            >
+              Workload
+            </button>
             <button
               type="button"
               class={`app-nav-link ${store()!.view() === 'dag' ? 'active' : ''}`}
@@ -366,16 +385,18 @@ export function App() {
               </Show>
             </button>
           </nav>
+          <Show when={store()!.view() === 'dag' || store()!.view() === 'dossier'}>
+            <button
+              type="button"
+              class="dag-refresh"
+              title="reload the workload tree"
+              disabled={store()!.loading()}
+              onClick={() => void store()!.refresh()}
+            >
+              {store()!.loading() ? 'refreshing…' : '↻ refresh'}
+            </button>
+          </Show>
           <Show when={store()!.view() === 'dag'}>
-          <button
-            type="button"
-            class="dag-refresh"
-            title="reload the workload tree"
-            disabled={store()!.loading()}
-            onClick={() => void store()!.refresh()}
-          >
-            {store()!.loading() ? 'refreshing…' : '↻ refresh'}
-          </button>
           <label class="dag-show-archived">
             <input
               type="checkbox"
@@ -440,19 +461,24 @@ export function App() {
             logout
           </button>
         </header>
-        <Show
-          when={store()!.view() === 'dag'}
-          fallback={
+        <Switch>
+          <Match when={store()!.view() === 'dag'}>
+            <main class="dag-main">
+              <DagView store={store()!} />
+              <DagPanel store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
+            </main>
+          </Match>
+          <Match when={store()!.view() === 'inbox'}>
             <main class="inbox-main">
               <InboxView inbox={inbox()!} store={store()!} />
             </main>
-          }
-        >
-          <main class="dag-main">
-            <DagView store={store()!} />
-            <DagPanel store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
-          </main>
-        </Show>
+          </Match>
+          <Match when={store()!.view() === 'dossier'}>
+            <main class="dossier-main-wrap">
+              <DossierView store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
+            </main>
+          </Match>
+        </Switch>
       </Show>
     </div>
   )
