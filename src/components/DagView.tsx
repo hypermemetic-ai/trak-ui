@@ -148,7 +148,19 @@ function NodeCard(props: { id: string }) {
         }
         onClick={(e) => {
           e.stopPropagation()
-          void store.setMachineRequest(props.id, !machine())
+          // Self-retrying attempt: an auth bounce parks the toggle on the
+          // session queue (banner + replay after re-login) instead of dying
+          // as an unhandled rejection.
+          const want = !machine()
+          const attempt = async (): Promise<void> => {
+            try {
+              await store.setMachineRequest(props.id, want)
+            } catch (err) {
+              if (store.session.intercept(err, attempt)) return
+              console.error('[dag] machine-request toggle failed:', err)
+            }
+          }
+          void attempt()
         }}
       >
         ⚙

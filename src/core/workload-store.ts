@@ -34,6 +34,8 @@ import {
   type Accessor,
 } from 'solid-js'
 import type { TrakConnection } from './connection'
+import type { SessionStore } from './session'
+import { errorFromTrakEvent } from './session'
 import type { TrakEvent, Facet, Edge } from '../lib/trak/refs/types'
 import { extractData } from '../lib/trak/rpc'
 import {
@@ -58,6 +60,10 @@ import {
 export type RootState = 'discovering' | 'ready' | 'missing' | 'error'
 
 export interface WorkloadStore {
+  /** App-wide session-expiry state — write call sites route auth-required
+   *  failures here instead of rendering the raw backend string. */
+  session: SessionStore
+
   rootState: Accessor<RootState>
   rootId: Accessor<string | null>
   loadError: Accessor<string | null>
@@ -146,7 +152,7 @@ async function pool<T>(items: readonly T[], size: number, run: (item: T) => Prom
   await Promise.all(workers)
 }
 
-export function createWorkloadStore(conn: TrakConnection): WorkloadStore {
+export function createWorkloadStore(conn: TrakConnection, session: SessionStore): WorkloadStore {
   const initial: UrlState =
     typeof window !== 'undefined'
       ? parseLocation(window.location.pathname, window.location.search)
@@ -430,7 +436,7 @@ export function createWorkloadStore(conn: TrakConnection): WorkloadStore {
 
   const addNote = async (facetId: string, body: string): Promise<void> => {
     for await (const ev of conn.discuss.comment(body, facetId, null) as AsyncGenerator<TrakEvent>) {
-      if (ev.type === 'error') throw new Error(ev.message)
+      if (ev.type === 'error') throw errorFromTrakEvent(ev)
     }
     setNoteCounts((prev) => {
       const next = new Map(prev)
@@ -448,14 +454,14 @@ export function createWorkloadStore(conn: TrakConnection): WorkloadStore {
     })
     for await (const ev of extractData<TrakEvent>(stream)) {
       if (ev.type === 'facet_updated') applyUpdatedFacet(ev.facet)
-      if (ev.type === 'error') throw new Error(ev.message)
+      if (ev.type === 'error') throw errorFromTrakEvent(ev)
     }
   }
 
   const archive = async (facetId: string): Promise<void> => {
     for await (const ev of conn.facet.update(facetId, null, 'archived', null) as AsyncGenerator<TrakEvent>) {
       if (ev.type === 'facet_updated') applyUpdatedFacet(ev.facet)
-      if (ev.type === 'error') throw new Error(ev.message)
+      if (ev.type === 'error') throw errorFromTrakEvent(ev)
     }
     // If the archived subtree contained open boxes / the selection, prune.
     const idx = untrack(index)
@@ -465,6 +471,7 @@ export function createWorkloadStore(conn: TrakConnection): WorkloadStore {
   }
 
   return {
+    session,
     rootState,
     rootId,
     loadError,

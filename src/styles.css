@@ -84,6 +84,34 @@ body {
   border-bottom: 1px solid #5a1e1e;
 }
 
+/* Session-expired banner (defect ae351b42): warm amber, NOT the raw red
+   error treatment — the session lapsed, nothing is broken. Carries an
+   inline compact re-login so the working set underneath is never lost. */
+.banner.session-expired {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 16px;
+  background: #3a2d12;
+  color: #d29922;
+  border-bottom: 1px solid #6e5419;
+}
+
+.session-expired-msg {
+  font-weight: 600;
+}
+
+.session-expired-pending {
+  color: #b08620;
+  font-size: 12px;
+}
+
+.session-checking {
+  text-align: center;
+  margin-top: 120px;
+}
+
 .meta {
   color: #8b949e;
   font-size: 12px;
@@ -154,6 +182,36 @@ body {
   color: #f85149;
   font-size: 13px;
   text-align: center;
+}
+
+/* Compact variant: single row inside the session-expired banner. */
+.login-form.compact {
+  flex-direction: row;
+  align-items: center;
+  max-width: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.login-form.compact input {
+  width: 140px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.login-form.compact button {
+  width: auto;
+  padding: 4px 12px;
+  margin-top: 0;
+  font-size: 13px;
+}
+
+.login-form.compact .error {
+  margin-top: 0;
+  text-align: left;
 }
 
 /* ─── Status palette ─────────────────────────────────────────────────────────

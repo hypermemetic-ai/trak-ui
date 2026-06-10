@@ -1,8 +1,14 @@
 // Side panel for the selected facet — markdown body, ancestry, notes
 // (discuss hub), machine-request switch, archive. Sticky across selections:
 // it's driven by ?sel= in the store, exactly like the pre-dag detail panel.
+//
+// Auth posture (defect ae351b42-586a-40d9-b83f-d52a787b7234): every write
+// here is a self-retrying attempt — an auth-required failure is routed to
+// store.session (the app-level banner + retry queue) and NEVER rendered as
+// the raw backend string. After re-login the parked attempt re-runs, so a
+// typed note posts without retyping.
 
-import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js'
+import { createSignal, createEffect, createMemo, For, Show, onCleanup, untrack } from 'solid-js'
 import type { WorkloadStore } from '@core/workload-store'
 import type { TrakConnection } from '@core/connection'
 import { isMachineRequested, statusClass, type DagNode } from '@core/dag'
@@ -55,7 +61,9 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
           }
         }
       } catch (err) {
-        if (!cancelled) setFetchError(err instanceof Error ? err.message : String(err))
+        if (cancelled) return
+        if (props.store.session.intercept(err)) return
+        setFetchError(err instanceof Error ? err.message : String(err))
       }
     })()
     onCleanup(() => {
@@ -79,6 +87,9 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
       }
       setNotes([])
     } catch (err) {
+      // Reads are anonymous-tolerant; intercept is a backstop so the raw
+      // auth string can never land inline.
+      if (props.store.session.intercept(err)) return
       setNotesError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -95,13 +106,26 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
     const sel = id()
     const body = draft().trim()
     if (!sel || !body) return
+    // Self-retrying attempt: on auth failure the WHOLE gesture (post + clear
+    // draft + reload list) is parked on the session queue and replayed after
+    // re-login — the draft stays in the textarea until the note actually
+    // posts, so nothing needs retyping.
+    const attempt = async (): Promise<void> => {
+      try {
+        await props.store.addNote(sel, body)
+        setNotesError(null)
+        if (untrack(id) === sel) {
+          setDraft('')
+          await loadNotes(sel)
+        }
+      } catch (err) {
+        if (props.store.session.intercept(err, attempt)) return
+        setNotesError(err instanceof Error ? err.message : String(err))
+      }
+    }
     setPosting(true)
     try {
-      await props.store.addNote(sel, body)
-      setDraft('')
-      await loadNotes(sel)
-    } catch (err) {
-      setNotesError(err instanceof Error ? err.message : String(err))
+      await attempt()
     } finally {
       setPosting(false)
     }
@@ -124,29 +148,38 @@ export function DagPanel(props: { store: WorkloadStore; conn: TrakConnection }) 
   const toggleMachine = async (): Promise<void> => {
     const f = facet()
     if (!f) return
+    const want = !machine()
     setActionError(null)
-    try {
-      await props.store.setMachineRequest(f.id, !machine())
-      // Keep the fallback copy in sync when the facet lives outside the store.
-      if (!props.store.node(f.id)) {
-        setFetched({ ...f, meta: { ...f.meta, machineRequest: !machine() } })
+    const attempt = async (): Promise<void> => {
+      try {
+        await props.store.setMachineRequest(f.id, want)
+        // Keep the fallback copy in sync when the facet lives outside the store.
+        if (!props.store.node(f.id)) {
+          setFetched({ ...f, meta: { ...f.meta, machineRequest: want } })
+        }
+      } catch (err) {
+        if (props.store.session.intercept(err, attempt)) return
+        setActionError(err instanceof Error ? err.message : String(err))
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
     }
+    await attempt()
   }
 
   const doArchive = async (): Promise<void> => {
     const f = facet()
     if (!f) return
     setActionError(null)
-    try {
-      await props.store.archive(f.id)
-      setConfirmingArchive(false)
-      if (!props.store.node(f.id)) setFetched({ ...f, status: 'archived' })
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
+    const attempt = async (): Promise<void> => {
+      try {
+        await props.store.archive(f.id)
+        setConfirmingArchive(false)
+        if (!props.store.node(f.id)) setFetched({ ...f, status: 'archived' })
+      } catch (err) {
+        if (props.store.session.intercept(err, attempt)) return
+        setActionError(err instanceof Error ? err.message : String(err))
+      }
     }
+    await attempt()
   }
 
   const chain = createMemo<DagNode[]>(() => {

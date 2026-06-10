@@ -2,6 +2,8 @@ import { createSignal, Show } from 'solid-js'
 
 export interface LoginFormProps {
   onLogin: (username: string, password: string) => Promise<void>
+  /** Inline-banner variant (session-expired re-login): single row, no heading. */
+  compact?: boolean
 }
 
 export function LoginForm(props: LoginFormProps) {
@@ -24,8 +26,10 @@ export function LoginForm(props: LoginFormProps) {
   }
 
   return (
-    <form class="login-form" onSubmit={submit}>
-      <h1>trak</h1>
+    <form class={`login-form ${props.compact ? 'compact' : ''}`} onSubmit={submit}>
+      <Show when={!props.compact}>
+        <h1>trak</h1>
+      </Show>
       <input
         type="text"
         placeholder="username"
