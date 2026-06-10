@@ -1,4 +1,4 @@
-import { createSignal, createMemo, Show, onMount, onCleanup } from 'solid-js'
+import { createSignal, createMemo, createEffect, Show, onMount, onCleanup } from 'solid-js'
 import { connect, type TrakConnection } from './core/connection'
 import {
   loadAuth,
@@ -7,6 +7,15 @@ import {
   setAuthCookie,
   type AuthState,
 } from './core/auth'
+import {
+  requestGrant,
+  encodePasswordGrant,
+  encodeRefreshGrant,
+  shouldFallBackToLegacy,
+  decodeJwtClaims,
+  userFromClaims,
+  type AuthMode,
+} from './core/oidc'
 import {
   createSessionStore,
   isAuthRequiredError,
@@ -54,6 +63,7 @@ export function App() {
     token: null,
     refreshToken: null,
     user: null,
+    mode: null,
   })
   const [conn, setConn] = createSignal<TrakConnection | null>(null)
   const [bootError, setBootError] = createSignal<string | null>(null)
@@ -106,10 +116,37 @@ export function App() {
     conn()?.disconnect()
   })
 
-  /** Issue identity.login over a throwaway unauthed connection and return
-   *  the full credential set (fetching user info separately if the login
-   *  stream didn't include it). Shared by full login and banner re-login. */
+  /** Acquire a session with login-time mode detection (UT-W3 cutover):
+   *  (a) try the plexus-idp password grant first — on success the RS256
+   *      token goes exactly where the trak token went (cookie + storage)
+   *      and the mode is 'oidc';
+   *  (b) only if the idp is UNREACHABLE (connection refused — the
+   *      pre-cutover reality), fall back to trak's legacy identity.login;
+   *  wrong credentials from EITHER path surface as today's inline error. */
   const acquireSession = async (
+    username: string,
+    password: string,
+  ): Promise<{ token: string; refresh: string | null; user: UserInfo | null; mode: AuthMode }> => {
+    const grant = await requestGrant(encodePasswordGrant(username, password))
+    if (grant.kind === 'success') {
+      setAuthCookie(grant.accessToken)
+      // Pre-cutover trak rejects RS256, so identity.me can't supply the
+      // header user — derive it from the token's claims instead.
+      const user = userFromClaims(decodeJwtClaims(grant.accessToken), username)
+      return { token: grant.accessToken, refresh: grant.refreshToken, user, mode: 'oidc' }
+    }
+    if (!shouldFallBackToLegacy(grant)) {
+      // The idp answered and said no — authoritative, same UX as a trak
+      // wrong-password today.
+      throw new Error(grant.description || grant.error)
+    }
+    return { ...(await acquireLegacySession(username, password)), mode: 'legacy' }
+  }
+
+  /** Legacy path: identity.login over a throwaway unauthed connection,
+   *  returning the full credential set (fetching user info separately if
+   *  the login stream didn't include it). */
+  const acquireLegacySession = async (
     username: string,
     password: string,
   ): Promise<{ token: string; refresh: string | null; user: UserInfo | null }> => {
@@ -156,10 +193,11 @@ export function App() {
   }
 
   const handleLogin = async (username: string, password: string): Promise<void> => {
-    const { token, refresh, user } = await acquireSession(username, password)
-    saveAuth(token, refresh, user)
-    setAuth({ token, refreshToken: refresh, user })
+    const { token, refresh, user, mode } = await acquireSession(username, password)
+    saveAuth(token, refresh, user, mode)
+    setAuth({ token, refreshToken: refresh, user, mode })
     session.reset()
+    refreshAttempted = false
 
     // Replace connection
     conn()?.disconnect()
@@ -171,12 +209,47 @@ export function App() {
    *  parked gestures. The store and all panel state — including a typed
    *  note — survive untouched. */
   const handleRelogin = async (username: string, password: string): Promise<void> => {
-    const { token, refresh, user } = await acquireSession(username, password)
-    saveAuth(token, refresh, user)
-    setAuth({ token, refreshToken: refresh, user })
+    const { token, refresh, user, mode } = await acquireSession(username, password)
+    saveAuth(token, refresh, user, mode)
+    setAuth({ token, refreshToken: refresh, user, mode })
+    refreshAttempted = false
     conn()?.setToken(token)
     await session.restored()
   }
+
+  // ── Refresh-first expiry handling (UT-W3) ─────────────────────────────
+  // When an authed call bounces and the session is OIDC-mode with a stored
+  // refresh_token, silently try the refresh grant BEFORE prompting; the
+  // banner's login form only appears once the refresh fails. One attempt
+  // per expiry episode: pre-cutover trak rejects RS256 outright, so an
+  // unguarded refresh→replay→bounce cycle would loop forever.
+  const [refreshing, setRefreshing] = createSignal(false)
+  let refreshAttempted = false
+  createEffect(() => {
+    if (!session.expired()) return
+    const a = auth()
+    if (a.mode !== 'oidc' || !a.refreshToken || refreshAttempted || refreshing()) return
+    refreshAttempted = true
+    setRefreshing(true)
+    void (async () => {
+      try {
+        const grant = await requestGrant(encodeRefreshGrant(a.refreshToken!))
+        if (grant.kind !== 'success') return // banner stays up → prompt
+        setAuthCookie(grant.accessToken)
+        const user = a.user ?? userFromClaims(decodeJwtClaims(grant.accessToken), '')
+        saveAuth(grant.accessToken, grant.refreshToken, user, 'oidc')
+        setAuth({ token: grant.accessToken, refreshToken: grant.refreshToken, user, mode: 'oidc' })
+        conn()?.setToken(grant.accessToken)
+        await session.restored()
+        // Replay stayed clean → session is healthy again; re-arm the
+        // silent path for the next expiry. A re-bounce leaves the guard
+        // set so the banner prompts instead of looping.
+        if (!session.expired()) refreshAttempted = false
+      } finally {
+        setRefreshing(false)
+      }
+    })()
+  })
 
   // Recreate the store whenever the connection changes (login / logout /
   // reconnect). Exposed as window.__trakStore (+ conn/session) for
@@ -198,7 +271,8 @@ export function App() {
     setConn(null)
     clearAuth()
     session.reset()
-    setAuth({ token: null, refreshToken: null, user: null })
+    refreshAttempted = false
+    setAuth({ token: null, refreshToken: null, user: null, mode: null })
   }
 
   return (
@@ -219,14 +293,19 @@ export function App() {
       >
         <Show when={session.expired()}>
           <div class="banner session-expired" role="alert">
-            <span class="session-expired-msg">Session expired — sign in again</span>
-            <Show when={session.pendingCount() > 0}>
-              <span class="session-expired-pending">
-                {session.pendingCount()} pending action
-                {session.pendingCount() === 1 ? '' : 's'} will retry after sign-in
-              </span>
+            <Show
+              when={!refreshing()}
+              fallback={<span class="session-expired-msg">Session expired — renewing…</span>}
+            >
+              <span class="session-expired-msg">Session expired — sign in again</span>
+              <Show when={session.pendingCount() > 0}>
+                <span class="session-expired-pending">
+                  {session.pendingCount()} pending action
+                  {session.pendingCount() === 1 ? '' : 's'} will retry after sign-in
+                </span>
+              </Show>
+              <LoginForm compact onLogin={handleRelogin} />
             </Show>
-            <LoginForm compact onLogin={handleRelogin} />
           </div>
         </Show>
         <header class="app-header">
@@ -251,7 +330,15 @@ export function App() {
           <Show when={store()!.edgesLoading()}>
             <span class="meta">loading edges…</span>
           </Show>
-          <span class="user">{auth().user?.username ?? ''}</span>
+          {/* Subtle cutover observability: hover shows which path issued
+              the session token (UT-W3). */}
+          <span
+            class="user"
+            data-auth-mode={auth().mode ?? 'legacy'}
+            title={`auth: ${auth().mode ?? 'legacy'}`}
+          >
+            {auth().user?.username ?? ''}
+          </span>
           <button type="button" class="logout" onClick={handleLogout}>
             logout
           </button>

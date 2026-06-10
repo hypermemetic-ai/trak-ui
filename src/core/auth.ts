@@ -4,19 +4,24 @@
 // is also used so the WebSocket upgrade picks up the token automatically.
 
 import type { UserInfo } from './types'
+import type { AuthMode } from './oidc'
 
 const TOKEN_KEY = 'trak.token'
 const REFRESH_KEY = 'trak.refresh'
 const USER_KEY = 'trak.user'
+const MODE_KEY = 'trak.authMode'
 const COOKIE_NAME = 'access_token'
 
 export interface AuthState {
   token: string | null
   refreshToken: string | null
   user: UserInfo | null
+  /** How the token was acquired: 'oidc' (plexus-idp password grant) or
+   *  'legacy' (trak identity.login). Null = no session / pre-UT-W3 state. */
+  mode: AuthMode | null
 }
 
-const EMPTY: AuthState = { token: null, refreshToken: null, user: null }
+const EMPTY: AuthState = { token: null, refreshToken: null, user: null, mode: null }
 
 function safeStorage(): Storage | null {
   try {
@@ -32,6 +37,8 @@ export function loadAuth(): AuthState {
   const token = ls.getItem(TOKEN_KEY)
   const refreshToken = ls.getItem(REFRESH_KEY)
   const userJson = ls.getItem(USER_KEY)
+  const rawMode = ls.getItem(MODE_KEY)
+  const mode: AuthMode | null = rawMode === 'oidc' || rawMode === 'legacy' ? rawMode : null
   let user: UserInfo | null = null
   if (userJson) {
     try {
@@ -40,15 +47,21 @@ export function loadAuth(): AuthState {
       user = null
     }
   }
-  return { token, refreshToken, user }
+  return { token, refreshToken, user, mode }
 }
 
-export function saveAuth(token: string, refreshToken: string | null, user: UserInfo | null): void {
+export function saveAuth(
+  token: string,
+  refreshToken: string | null,
+  user: UserInfo | null,
+  mode: AuthMode = 'legacy',
+): void {
   const ls = safeStorage()
   if (!ls) return
   ls.setItem(TOKEN_KEY, token)
   if (refreshToken) ls.setItem(REFRESH_KEY, refreshToken)
   if (user) ls.setItem(USER_KEY, JSON.stringify(user))
+  ls.setItem(MODE_KEY, mode)
   setAuthCookie(token)
 }
 
@@ -58,6 +71,7 @@ export function clearAuth(): void {
     ls.removeItem(TOKEN_KEY)
     ls.removeItem(REFRESH_KEY)
     ls.removeItem(USER_KEY)
+    ls.removeItem(MODE_KEY)
   }
   clearAuthCookie()
 }
