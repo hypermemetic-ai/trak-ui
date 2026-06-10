@@ -1,0 +1,386 @@
+// Playwright suite for the single-view Workload execution DAG.
+//
+// Covers the eight acceptance flows of the dag-ui rebuild (TE-1):
+//   1. login → DAG with Workload's children as top-level, status-colored nodes
+//   2. expand ZERO-TO-100 → children appear inside a bounded box, layout reflows
+//   3. expand a child within it → recursive nesting (boxes within boxes)
+//   4. close the outer box → collapses back to a card
+//   5. cross-box depends_on edge (PARITY's CRED-SINK → USERS-TENANTS' UT-4)
+//   6. click a node body → side panel with markdown
+//   7. smoke lifecycle: note + machine-request + archive through the REAL UI
+//   8. deep link (?sel + ?open) restores the exact working set
+//
+// Assumes vite on :3300 (playwright.config.ts) and trak live on :44107.
+
+import { test, expect, type Page } from '@playwright/test'
+import { mkdirSync } from 'node:fs'
+
+const SHOTS = 'tests/screenshots'
+mkdirSync(SHOTS, { recursive: true })
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+async function boot(page: Page, path = '/'): Promise<void> {
+  await page.goto(path)
+  const username = page.getByPlaceholder(/username/i)
+  if (await username.isVisible({ timeout: 2000 }).catch(() => false)) {
+    await username.fill('ben')
+    await page.getByPlaceholder(/password/i).fill('test123')
+    await page.getByRole('button', { name: /login/i }).click()
+  }
+  await page.waitForSelector('.dag-node', { timeout: 30000 })
+}
+
+/** Find a loaded facet id by title prefix via the test-hook store. */
+async function idByTitle(page: Page, prefix: string): Promise<string> {
+  const id = await page.evaluate((p) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (window as any).__trakStore
+    const idx = store?.index?.()
+    if (!idx) return null
+    for (const n of idx.byId.values()) {
+      if (n.title.startsWith(p)) return n.id
+    }
+    return null
+  }, prefix)
+  if (!id) throw new Error(`facet titled "${prefix}…" not loaded`)
+  return id
+}
+
+const card = (page: Page, id: string) => page.locator(`.dag-node[data-node-id="${id}"]`)
+const box = (page: Page, id: string) => page.locator(`.dag-box[data-box-id="${id}"]`)
+
+/** Node-side RPC client (same transport the app uses, over the Node ws). */
+async function rpcClients() {
+  const { PlexusRpcClient } = await import('../src/lib/trak/transport')
+  const { createFacetClient } = await import('../src/lib/trak/facet/client')
+  const { createIdentityClient } = await import('../src/lib/trak/identity/client')
+  const { createDiscussClient } = await import('../src/lib/trak/discuss/client')
+
+  const url = 'ws://127.0.0.1:44107'
+  const anon = new PlexusRpcClient({ backend: 'trak', url })
+  let token: string | null = null
+  for await (const ev of createIdentityClient(anon).login('test123', 'ben')) {
+    if (ev.type === 'login_success') token = ev.accessToken
+  }
+  anon.disconnect()
+  if (!token) throw new Error('node-side login failed')
+
+  const rpc = new PlexusRpcClient({ backend: 'trak', url, authToken: token })
+  return {
+    rpc,
+    facet: createFacetClient(rpc),
+    discuss: createDiscussClient(rpc),
+    done: () => rpc.disconnect(),
+  }
+}
+
+// ─── flows 1–4: tree, boxes, reflow ─────────────────────────────────────────
+
+test('flows 1-4: login lands on the DAG; boxed expansion is recursive and collapsible', async ({
+  page,
+}) => {
+  page.on('pageerror', (err) => console.log('[browser/error]', err.message))
+
+  // Flow 1 — fresh login (no stored token in a fresh context).
+  await boot(page)
+  await expect(page.locator('.dag-node', { hasText: 'ZERO-TO-100' })).toBeVisible()
+  await expect(page.locator('.dag-node', { hasText: 'USERS-TENANTS' })).toBeVisible()
+  await expect(page.locator('.dag-node', { hasText: 'TRAK-EXEC' })).toBeVisible()
+  // Statuses arrive as st-* classes carrying the color custom property.
+  expect(
+    await page.locator('.dag-root-row > .dag-node[class*="st-"]').count(),
+  ).toBeGreaterThan(0)
+  // The Workload root itself does NOT render as a node; other top-level
+  // roots (e.g. the old workspace roots) don't either.
+  const rootId = await page.evaluate(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    () => (window as any).__trakStore.rootId() as string,
+  )
+  await expect(card(page, rootId)).toHaveCount(0)
+  await page.screenshot({ path: `${SHOTS}/dag-flow1-login-dag.png` })
+
+  // Flow 2 — expand ZERO-TO-100: children render INSIDE a bounded box and
+  // the surrounding layout reflows (siblings move).
+  const z2h = await idByTitle(page, 'ZERO-TO-100')
+  const te = await idByTitle(page, 'TRAK-EXEC')
+  const before = await card(page, te).boundingBox()
+  await card(page, z2h).locator('.dag-kids').click()
+
+  const z2hBox = box(page, z2h)
+  await expect(z2hBox).toBeVisible()
+  // The box's header is the parent node itself.
+  await expect(z2hBox.locator('.dag-box-header .dag-node.in-header')).toContainText(
+    'ZERO-TO-100',
+  )
+  expect(await z2hBox.locator('.dag-box-children > .dag-node').count()).toBeGreaterThan(
+    3,
+  )
+  // Entry animation present on the box.
+  const anim = await z2hBox.evaluate((el) => getComputedStyle(el).animationName)
+  expect(anim).toContain('dag-pop')
+  // Reflow: a sibling card actually moved to make space.
+  await page.waitForTimeout(450) // let the FLIP transition settle
+  const after = await card(page, te).boundingBox()
+  expect(after!.x !== before!.x || after!.y !== before!.y).toBe(true)
+  await page.mouse.move(0, 500) // un-hover so the shot shows no dimming
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${SHOTS}/dag-flow2-expand-z2h.png` })
+
+  // Flow 3 — expand UMB inside the ZERO-TO-100 box: boxes within boxes.
+  const umb = await idByTitle(page, 'UMB')
+  await card(page, umb).locator('.dag-kids').click()
+  await expect(box(page, umb)).toBeVisible()
+  // Nested: the UMB box lives inside the ZERO-TO-100 box.
+  await expect(z2hBox.locator(`.dag-box[data-box-id="${umb}"]`)).toBeVisible()
+  await page.waitForTimeout(450)
+  await page.mouse.move(0, 500)
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${SHOTS}/dag-flow3-nested-boxes.png` })
+  // URL carries the expansion state.
+  expect(new URL(page.url()).searchParams.get('open')).toBe(`${z2h},${umb}`)
+
+  // Flow 4 — closing the OUTER box collapses everything inside it.
+  await z2hBox.locator('> .dag-box-header > .dag-box-close').click()
+  await expect(box(page, z2h)).toHaveCount(0)
+  await expect(box(page, umb)).toHaveCount(0)
+  await expect(card(page, z2h)).toBeVisible() // back to a collapsed card
+  // The nested box does NOT linger in the URL.
+  expect(new URL(page.url()).searchParams.get('open')).toBeNull()
+  await page.waitForTimeout(450)
+  await page.mouse.move(0, 500)
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${SHOTS}/dag-flow4-collapsed.png` })
+})
+
+// ─── flow 5: cross-box depends_on edge ──────────────────────────────────────
+
+test('flow 5: depends_on edge renders across box boundaries (CRED-SINK → UT-4)', async ({
+  page,
+}) => {
+  await boot(page)
+
+  let credSink: string, ut4: string, parity: string, usersTenants: string
+  try {
+    parity = await idByTitle(page, 'PARITY')
+    usersTenants = await idByTitle(page, 'USERS-TENANTS')
+  } catch {
+    test.skip(true, 'PARITY / USERS-TENANTS not in the Workload tree yet')
+    return
+  }
+
+  // Open both feature boxes so CRED-SINK and UT-4 are visible.
+  await card(page, parity).locator('.dag-kids').click()
+  await expect(box(page, parity)).toBeVisible()
+  await card(page, usersTenants).locator('.dag-kids').click()
+  await expect(box(page, usersTenants)).toBeVisible()
+
+  try {
+    credSink = await idByTitle(page, 'CRED-SINK —')
+    ut4 = await idByTitle(page, 'UT-4')
+  } catch {
+    test.skip(true, 'CRED-SINK / UT-4 not in the restructure yet')
+    return
+  }
+
+  // UT-4 depends_on CRED-SINK -> upstream is CRED-SINK. Edges load in the
+  // background after the tree paints; allow time.
+  const edge = page.locator(`[data-edge-key="${credSink}->${ut4}"]`)
+  await expect(edge).toHaveCount(1, { timeout: 30000 })
+  // Both endpoints pending -> upstream not done -> blocking style.
+  await expect(edge).toHaveClass(/blocking/)
+
+  // Hovering the upstream node highlights the dependency neighborhood:
+  // the downstream card stays hot, an unrelated card dims.
+  await card(page, credSink).hover()
+  await expect(card(page, ut4)).not.toHaveClass(/dim/)
+  const unrelated = await idByTitle(page, 'TRAK-EXEC')
+  await expect(card(page, unrelated)).toHaveClass(/dim/)
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: `${SHOTS}/dag-flow5-cross-box-edge.png` })
+})
+
+// ─── flow 6: node click → panel ─────────────────────────────────────────────
+
+test('flow 6: clicking a node body opens the side panel with markdown + ancestry', async ({
+  page,
+}) => {
+  await boot(page)
+  const te = await idByTitle(page, 'TRAK-EXEC')
+  await card(page, te).click()
+
+  const panel = page.locator('.dag-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
+  await expect(panel.locator('.markdown-body').first()).toBeVisible()
+  await expect(panel.locator('.dag-panel-crumb')).toContainText('Workload')
+  await expect(panel.locator('.dag-machine-row')).toContainText(
+    'requested for machine implementation',
+  )
+  // Selection is deep-linkable (?sel=) and the panel is sticky across
+  // selections — select another node, panel follows without closing.
+  expect(new URL(page.url()).searchParams.get('sel')).toBe(te)
+  const z2h = await idByTitle(page, 'ZERO-TO-100')
+  await card(page, z2h).click()
+  await expect(panel.locator('.dag-panel-title')).toContainText('ZERO-TO-100')
+  expect(new URL(page.url()).searchParams.get('sel')).toBe(z2h)
+  await page.screenshot({ path: `${SHOTS}/dag-flow6-panel.png` })
+})
+
+// ─── flow 7: smoke lifecycle through the real UI ───────────────────────────
+//
+// The ONE authorized write sequence: create a throwaway facet over RPC, then
+// through the real UI add a note, toggle machine-request on/off, archive —
+// verifying each over RPC — and finally DELETE it. No other facet is touched.
+
+const SMOKE_TITLE = 'DAG-UI-SMOKE — safe to delete'
+const TRAK_ROOT_FALLBACK = 'dcbc4bdf-331c-4b76-baa2-1bf815f5b373'
+
+test('flow 7: smoke facet — note + machine-request + archive via the UI', async ({
+  page,
+}) => {
+  const t = await rpcClients()
+
+  // Discover the Workload root over RPC (same contract as the app). The
+  // smoke facet must live under it to be reachable in the DAG.
+  let workloadRoot: string | null = null
+  for await (const ev of t.facet.grep('^Workload', null, null)) {
+    if (ev.type === 'search_result') {
+      const f = ev.facet
+      const tags = (f.meta?.tags ?? []) as string[]
+      if (!f.parentId && tags.includes('workload') && tags.includes('root')) {
+        workloadRoot = f.id
+        break
+      }
+    }
+  }
+  const parent = workloadRoot ?? TRAK_ROOT_FALLBACK
+  if (!workloadRoot) {
+    console.log('[smoke] Workload root absent; smoke facet would be invisible in the DAG')
+  }
+
+  let smokeId: string | null = null
+  for await (const ev of t.facet.create(SMOKE_TITLE, 'smoke body — *markdown*', parent, 'pending')) {
+    if (ev.type === 'facet_created') smokeId = ev.facet.id
+  }
+  expect(smokeId).toBeTruthy()
+  console.log('[smoke] created', smokeId, 'under', parent)
+
+  try {
+    test.skip(!workloadRoot, 'no Workload root — cannot drive the smoke facet via the DAG')
+
+    await boot(page)
+    // Manual refresh pulls the just-created facet into the tree.
+    await page.locator('.dag-refresh').click()
+    await expect(card(page, smokeId!)).toBeVisible({ timeout: 20000 })
+
+    // Open the panel.
+    await card(page, smokeId!).click()
+    const panel = page.locator('.dag-panel')
+    await expect(panel.locator('.dag-panel-title')).toContainText('DAG-UI-SMOKE')
+
+    // 7a — add a note through the discuss-backed notes section.
+    await panel.locator('.dag-note-compose textarea').fill('smoke note from the dag UI')
+    await panel.getByRole('button', { name: 'add note' }).click()
+    await expect(panel.locator('.dag-note')).toHaveCount(1, { timeout: 10000 })
+    // Verify over RPC.
+    let total = -1
+    for await (const ev of t.discuss.list(smokeId!, null, null)) {
+      if (ev.type === 'comment_list') total = ev.total
+    }
+    expect(total).toBe(1)
+    console.log('[smoke] note verified over RPC')
+    // The node now shows a note-count badge.
+    await expect(card(page, smokeId!).locator('.dag-notes')).toContainText('1')
+
+    // 7b — machine-request ON via the panel switch.
+    await panel.locator('.dag-machine-row input').check()
+    await expect
+      .poll(async () => {
+        for await (const ev of t.facet.get(smokeId!)) {
+          if (ev.type === 'facet_detail')
+            return (ev.facet.meta as Record<string, unknown>)['machineRequest'] === true
+        }
+        return null
+      })
+      .toBe(true)
+    // Badge appears on the node.
+    await expect(card(page, smokeId!).locator('.dag-machine.on')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/dag-flow7-smoke-machine-on.png` })
+
+    // 7c — machine-request OFF again.
+    await panel.locator('.dag-machine-row input').uncheck()
+    await expect
+      .poll(async () => {
+        for await (const ev of t.facet.get(smokeId!)) {
+          if (ev.type === 'facet_detail')
+            return (ev.facet.meta as Record<string, unknown>)['machineRequest'] === true
+        }
+        return null
+      })
+      .toBe(false)
+    console.log('[smoke] machine-request on/off verified over RPC')
+
+    // 7d — archive via the panel (with confirm); the node leaves the canvas.
+    await panel.locator('.dag-archive-btn').click()
+    await panel.getByRole('button', { name: 'confirm archive' }).click()
+    await expect
+      .poll(async () => {
+        for await (const ev of t.facet.get(smokeId!)) {
+          if (ev.type === 'facet_detail') return ev.facet.status
+        }
+        return null
+      })
+      .toBe('archived')
+    await expect(card(page, smokeId!)).toHaveCount(0)
+    console.log('[smoke] archive verified over RPC; node hidden')
+
+    // "show archived" reveals it dimmed.
+    await page.locator('.dag-show-archived input').check()
+    await expect(card(page, smokeId!)).toBeVisible()
+    await expect(card(page, smokeId!)).toHaveClass(/archived/)
+    await page.screenshot({ path: `${SHOTS}/dag-flow7-smoke-archived-dimmed.png` })
+  } finally {
+    // Delete the throwaway facet regardless of outcome.
+    if (smokeId) {
+      for await (const ev of t.facet.delete(smokeId)) {
+        if (ev.type === 'facet_deleted') console.log('[smoke] deleted', ev.id)
+      }
+    }
+    t.done()
+  }
+})
+
+// ─── flow 8: deep link restores the working set ─────────────────────────────
+
+test('flow 8: ?sel + ?open deep link reproduces the exact working set', async ({
+  page,
+}) => {
+  // First boot to learn ids (and to seed auth for the deep-link navigation).
+  await boot(page)
+  const z2h = await idByTitle(page, 'ZERO-TO-100')
+  const umb = await idByTitle(page, 'UMB')
+  const te = await idByTitle(page, 'TRAK-EXEC')
+
+  await page.goto(`/?sel=${te}&open=${z2h},${umb}`)
+  await page.waitForSelector('.dag-node', { timeout: 30000 })
+
+  // Expansion state restored — nested boxes reopen exactly.
+  await expect(box(page, z2h)).toBeVisible()
+  await expect(box(page, z2h).locator(`.dag-box[data-box-id="${umb}"]`)).toBeVisible()
+  // Selection restored — panel open on TRAK-EXEC, node highlighted.
+  await expect(page.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
+  await expect(card(page, te)).toHaveClass(/selected/)
+  await page.screenshot({ path: `${SHOTS}/dag-flow8-deep-link.png` })
+
+  // Legacy routes redirect home with best-effort sel mapping.
+  await page.goto(`/b/${te}`)
+  await page.waitForSelector('.dag-node', { timeout: 30000 })
+  expect(new URL(page.url()).pathname).toBe('/')
+  expect(new URL(page.url()).searchParams.get('sel')).toBe(te)
+  await expect(page.locator('.dag-panel-title')).toContainText('TRAK-EXEC')
+
+  await page.goto('/inbox')
+  await page.waitForSelector('.dag-node', { timeout: 30000 })
+  expect(new URL(page.url()).pathname).toBe('/')
+})

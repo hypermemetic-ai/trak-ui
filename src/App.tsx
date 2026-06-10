@@ -7,18 +7,16 @@ import {
   setAuthCookie,
   type AuthState,
 } from './core/auth'
-import { createScopeStore } from './core/scope-store'
-import { createInboxStore } from './core/inbox-store'
+import { createWorkloadStore } from './core/workload-store'
 import type { UserInfo } from './core/types'
 import type { TrakEvent } from './lib/trak/refs/types'
 import { LoginForm } from './components/LoginForm'
-import { AppShell } from './components/AppShell'
-import { BrowsePage } from './components/BrowsePage'
-import { InboxPage } from './components/InboxPage'
+import { DagView } from './components/DagView'
+import { DagPanel } from './components/DagPanel'
 
 // Same-origin WebSocket via the vite proxy — see vite.config.ts. This puts
-// the WS on the page's origin (localhost:3000) so the access_token cookie
-// flows on upgrade. In production replace with the production proxy URL.
+// the WS on the page's origin so the access_token cookie flows on upgrade.
+// In production replace with the production proxy URL.
 const TRAK_URL =
   typeof window !== 'undefined'
     ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/trak`
@@ -81,7 +79,6 @@ export function App() {
 
       // If the server didn't include user_info in the login stream, fetch it.
       if (!user) {
-        // Need an authed connection to call identity.me
         const authed = connect(TRAK_URL, token)
         setAuthCookie(token)
         try {
@@ -112,25 +109,14 @@ export function App() {
     }
   }
 
-  // Recreate the stores whenever the connection changes (login / logout /
-  // reconnect). The inbox store lives at App level (not inside a page) so
-  // the shell badge is live on both destinations.
+  // Recreate the store whenever the connection changes (login / logout /
+  // reconnect). Exposed as window.__trakStore for Playwright, so tests can
+  // drive selection/expansion directly.
   const store = createMemo(() => {
     const c = conn()
-    const s = c ? createScopeStore(c) : null
-    // Expose for Playwright tests (so they can drive selection directly
-    // without needing the target node to be visible on screen).
+    const s = c ? createWorkloadStore(c) : null
     if (typeof window !== 'undefined') {
       ;(window as unknown as { __trakStore?: unknown }).__trakStore = s
-    }
-    return s
-  })
-
-  const inbox = createMemo(() => {
-    const c = conn()
-    const s = c ? createInboxStore(c) : null
-    if (typeof window !== 'undefined') {
-      ;(window as unknown as { __trakInbox?: unknown }).__trakInbox = s
     }
     return s
   })
@@ -148,23 +134,40 @@ export function App() {
         <div class="banner error">{bootError()}</div>
       </Show>
       <Show
-        when={auth().token && conn() && store() && inbox()}
+        when={auth().token && conn() && store()}
         fallback={<LoginForm onLogin={handleLogin} />}
       >
-        <AppShell
-          dest={store()!.dest()}
-          inboxCount={inbox()!.pendingCount()}
-          username={auth().user?.username ?? ''}
-          onNavigate={(d) => (d === 'inbox' ? store()!.goInbox() : store()!.goBrowse())}
-          onLogout={handleLogout}
-        >
-          <Show
-            when={store()!.dest() === 'inbox'}
-            fallback={<BrowsePage store={store()!} conn={conn()!} />}
+        <header class="app-header">
+          <span class="brand">trak · workload</span>
+          <button
+            type="button"
+            class="dag-refresh"
+            title="reload the workload tree"
+            disabled={store()!.loading()}
+            onClick={() => void store()!.refresh()}
           >
-            <InboxPage inbox={inbox()!} store={store()!} conn={conn()!} />
+            {store()!.loading() ? 'refreshing…' : '↻ refresh'}
+          </button>
+          <label class="dag-show-archived">
+            <input
+              type="checkbox"
+              checked={store()!.showArchived()}
+              onChange={(e) => store()!.setShowArchived(e.currentTarget.checked)}
+            />
+            show archived
+          </label>
+          <Show when={store()!.edgesLoading()}>
+            <span class="meta">loading edges…</span>
           </Show>
-        </AppShell>
+          <span class="user">{auth().user?.username ?? ''}</span>
+          <button type="button" class="logout" onClick={handleLogout}>
+            logout
+          </button>
+        </header>
+        <main class="dag-main">
+          <DagView store={store()!} />
+          <DagPanel store={store()!} conn={conn()!} />
+        </main>
       </Show>
     </div>
   )

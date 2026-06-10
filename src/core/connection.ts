@@ -7,10 +7,12 @@
 import { PlexusRpcClient } from '../lib/trak/transport'
 import { createFacetClient, type FacetClient } from '../lib/trak/facet/client'
 import { createIdentityClient, type IdentityClient } from '../lib/trak/identity/client'
+import { createDiscussClient, type DiscussClient } from '../lib/trak/discuss/client'
 
 export interface TrakConnection {
   facet: FacetClient
   identity: IdentityClient
+  discuss: DiscussClient
   rpc: PlexusRpcClient
   url: string
   /** Returns true if the token actually changed and the caller should reconnect. */
@@ -35,10 +37,12 @@ export function connect(url: string, token?: string | null): TrakConnection {
 
   const facet = createFacetClient(rpc)
   const identity = createIdentityClient(rpc)
+  const discuss = createDiscussClient(rpc)
 
   return {
     facet,
     identity,
+    discuss,
     rpc,
     url,
     setToken(token: string | null): boolean {
