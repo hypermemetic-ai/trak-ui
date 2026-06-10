@@ -71,7 +71,11 @@ export function OutlineView(props: OutlineViewProps) {
         if (expanded().has(k.id)) walk(k.id, depth + 1)
       }
     }
-    walk(null, 0)
+    // Top-level rows are the CURRENT SCOPE'S children: at the workspace
+    // that's the roots (parentId null); at a drilled scope the loaded
+    // children carry parentId = the scope root (the root facet itself is
+    // represented by the breadcrumb, not a row).
+    walk(props.store.current().rootId, 0)
     return result
   })
 

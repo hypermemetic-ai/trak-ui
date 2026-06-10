@@ -489,6 +489,11 @@ body {
   float: right;
   margin: 8px;
 }
+.detail-panel .deps-flow .flow-canvas-wrap {
+  justify-content: flex-start;
+  padding: 12px;
+  min-height: 0;
+}
 .detail-panel .deps-flow .empty-state {
   position: static;
   transform: none;
