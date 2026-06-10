@@ -21,23 +21,27 @@ async function loginIfNeeded(page: Page): Promise<void> {
 test('detail panel renders a real facet body as markdown', async ({ page }) => {
   page.on('pageerror', (err) => console.log('[browser/error]', err.message))
 
-  await page.goto('/')
+  await page.goto('/b')
   await loginIfNeeded(page)
-  await page.waitForSelector('.sigma-container canvas', { timeout: 15000 })
+  await page.waitForFunction(() => Boolean((window as any).__trakStore), {
+    timeout: 15000,
+  })
 
-  // Open the spec-registry facet directly via the store — same mechanism the
-  // graph screenshot test uses for flow focal.
+  // Open the spec-registry facet directly via the store — selection is the
+  // one detail idiom everywhere now (?sel= in the URL).
   await page.evaluate((id) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const store = (window as any).__trakStore
-    if (!store?.setFocused) throw new Error('window.__trakStore not ready')
-    store.setFocused(id)
+    if (!store?.setSelected) throw new Error('window.__trakStore not ready')
+    store.setSelected(id)
   }, SPEC_REGISTRY_ID)
 
   const panel = page.locator('.detail-panel')
   await expect(panel.locator('.markdown-body')).toBeVisible({ timeout: 10000 })
   // The registry body is prose-heavy — paragraphs must come out as <p>.
   await expect(panel.locator('.markdown-body p').first()).toBeVisible()
+  // Selection is deep-linkable.
+  expect(new URL(page.url()).searchParams.get('sel')).toBe(SPEC_REGISTRY_ID)
   await page.waitForTimeout(500)
   await page.screenshot({ path: `${SCREENSHOTS}/markdown-spec-registry.png` })
 
@@ -45,7 +49,7 @@ test('detail panel renders a real facet body as markdown', async ({ page }) => {
   // render as <table>, not as raw pipe rows.
   await page.evaluate((id) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(window as any).__trakStore.setFocused(id)
+    ;(window as any).__trakStore.setSelected(id)
   }, SPEC_FEAT_ID)
   await expect(panel.locator('h2')).toContainText('spec-feat-param-schemas', {
     timeout: 10000,
@@ -82,8 +86,7 @@ test('md-fixture: mermaid renders, broken diagram falls back', async ({ page }) 
 
   await page.screenshot({ path: `${SCREENSHOTS}/markdown-fixture.png`, fullPage: true })
 
-  // Second shot framed on the parse-error fallback (the fixture scrolls
-  // inside its own container, so fullPage can't reach it).
+  // Second shot framed on the parse-error fallback.
   await body.locator('.mermaid-error-note').scrollIntoViewIfNeeded()
   await page.screenshot({ path: `${SCREENSHOTS}/markdown-fixture-error-fallback.png` })
 })

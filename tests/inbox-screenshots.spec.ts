@@ -14,7 +14,7 @@ async function loginIfNeeded(page: Page): Promise<void> {
 }
 
 async function openInbox(page: Page): Promise<void> {
-  await page.goto('/?view=inbox')
+  await page.goto('/inbox')
   await loginIfNeeded(page)
   await expect(page.locator('.inbox-view')).toBeVisible({ timeout: 15000 })
   // Wait for the grep + ancestor resolution to land (the toolbar total
@@ -29,9 +29,23 @@ async function openInbox(page: Page): Promise<void> {
   )
 }
 
-test('inbox renders the live pending queue grouped by epic', async ({ page }) => {
+test('inbox is the default landing and renders the live pending queue', async ({ page }) => {
   page.on('pageerror', (err) => console.log('[browser/error]', err.message))
-  await openInbox(page)
+
+  // Landing on "/" must canonicalize to /inbox — the inbox IS the home page.
+  await page.goto('/')
+  await loginIfNeeded(page)
+  await expect(page.locator('.inbox-view')).toBeVisible({ timeout: 15000 })
+  expect(new URL(page.url()).pathname).toBe('/inbox')
+
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('.inbox-total')
+      const n = parseInt(el?.textContent ?? '0', 10)
+      return Number.isFinite(n) && n > 0
+    },
+    { timeout: 20000 },
+  )
 
   // Live instance has a substantial backlog; sanity-floor rather than an
   // exact count so the test survives queue churn.
@@ -41,28 +55,86 @@ test('inbox renders the live pending queue grouped by epic', async ({ page }) =>
   expect(total).toBeGreaterThan(50)
 
   // Groups render with counts; their badge sum equals the toolbar total.
-  const counts = await page
-    .locator('.inbox-group-count')
-    .allInnerTexts()
+  const counts = await page.locator('.inbox-group-count').allInnerTexts()
   const sum = counts.reduce((n, t) => n + parseInt(t, 10), 0)
   expect(counts.length).toBeGreaterThan(1)
   expect(sum).toBe(total)
 
-  // The nav affordance carries the queue-size badge.
-  await expect(page.locator('.view-tab .tab-badge')).toHaveText(String(total))
+  // The shell nav carries the queue-size badge on the inbox entry.
+  await expect(page.locator('.shell-nav .tab-badge')).toHaveText(String(total))
 
   await page.screenshot({ path: `${SCREENSHOTS}/inbox-groups.png` })
 
-  // Expand the first group, then a row body — markdown must render.
+  // Expand the first group, click a row — the DETAIL PANEL opens (one
+  // detail idiom everywhere; the inline accordion is gone) and renders
+  // the body as markdown.
   await page.locator('.inbox-group-toggle').first().click()
   const firstRow = page.locator('.inbox-row-main').first()
   await expect(firstRow).toBeVisible()
   await firstRow.click()
-  await expect(page.locator('.inbox-row-body .markdown-body')).toBeVisible({
-    timeout: 10000,
-  })
+  await expect(page.locator('.detail-panel')).toBeVisible({ timeout: 10000 })
+  await expect(
+    page.locator('.detail-panel .markdown-body, .detail-panel .meta'),
+  ).not.toHaveCount(0)
   await page.waitForTimeout(400)
-  await page.screenshot({ path: `${SCREENSHOTS}/inbox-row-expanded.png` })
+  await page.screenshot({ path: `${SCREENSHOTS}/inbox-row-detail.png` })
+})
+
+test('keyboard: j/k moves the cursor, enter opens detail, esc closes', async ({ page }) => {
+  await openInbox(page)
+
+  // j from nowhere lands on the first row (auto-expanding its group).
+  await page.keyboard.press('j')
+  await expect(page.locator('.inbox-row.is-cursor')).toBeVisible({ timeout: 5000 })
+  const firstId = await page
+    .locator('.inbox-row.is-cursor')
+    .getAttribute('data-facet-id')
+
+  await page.keyboard.press('j')
+  const secondId = await page
+    .locator('.inbox-row.is-cursor')
+    .getAttribute('data-facet-id')
+  expect(secondId).not.toBe(firstId)
+
+  await page.keyboard.press('k')
+  const backId = await page
+    .locator('.inbox-row.is-cursor')
+    .getAttribute('data-facet-id')
+  expect(backId).toBe(firstId)
+
+  // enter opens the detail panel for the cursor row, sel lands in the URL.
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.detail-panel')).toBeVisible({ timeout: 10000 })
+  expect(new URL(page.url()).searchParams.get('sel')).toBe(firstId)
+  await page.screenshot({ path: `${SCREENSHOTS}/inbox-keyboard-detail.png` })
+
+  // esc closes it.
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.detail-panel')).not.toBeVisible({ timeout: 5000 })
+  expect(new URL(page.url()).searchParams.get('sel')).toBeNull()
+})
+
+test('rows and groups expose "open in Browse" with correct ancestry', async ({ page }) => {
+  await openInbox(page)
+
+  await page.locator('.inbox-group-toggle').first().click()
+  const row = page.locator('.inbox-row').first()
+  const rowId = await row.getAttribute('data-facet-id')
+  await row.locator('.inbox-open-browse').click()
+
+  // Lands on /b/<parent>?sel=<row> (or /b?sel=<row> for parentless rows).
+  await page.waitForFunction(() => (window as any).__trakStore.dest() === 'browse', {
+    timeout: 5000,
+  })
+  const url = new URL(page.url())
+  expect(url.pathname.startsWith('/b')).toBe(true)
+  expect(url.searchParams.get('sel')).toBe(rowId)
+  await expect(page.locator('.detail-panel')).toBeVisible({ timeout: 10000 })
+  // The ancestry crumb in the panel resolves to clickable segments.
+  await expect(page.locator('.detail-panel .detail-crumb .crumb').first()).toHaveText(
+    'workspace',
+  )
+  await page.screenshot({ path: `${SCREENSHOTS}/inbox-open-in-browse.png` })
 })
 
 test('filter bar narrows the queue', async ({ page }) => {
@@ -80,13 +152,13 @@ test('filter bar narrows the queue', async ({ page }) => {
 // ─── approve-flow smoke (opt-in: writes to live trak) ──────────────────────
 //
 // Creates ONE throwaway facet (status=pending, parent=trak root), approves it
-// through the real UI button, verifies status=ready over RPC, then deletes
-// it. Gated behind RUN_APPROVAL_SMOKE=1 so routine `bun run test:visual`
-// runs never write to the live instance.
+// through the real keyboard path (j-cursor + `a`), verifies status=ready over
+// RPC, then deletes it. Gated behind RUN_APPROVAL_SMOKE=1 so routine
+// `bun run test:visual` runs never write to the live instance.
 const TRAK_ROOT = 'dcbc4bdf-331c-4b76-baa2-1bf815f5b373'
-const SMOKE_TITLE = 'APPROVAL-INBOX-SMOKE — safe to delete'
+const SMOKE_TITLE = 'NAV-CONSOLIDATION-SMOKE — safe to delete'
 
-test('approve flow flips a throwaway facet pending → ready', async ({ page }) => {
+test('keyboard `a` approves a throwaway facet pending → ready', async ({ page }) => {
   test.skip(process.env.RUN_APPROVAL_SMOKE !== '1', 'set RUN_APPROVAL_SMOKE=1 to run')
 
   const { PlexusRpcClient } = await import('../src/lib/trak/transport')
@@ -114,16 +186,20 @@ test('approve flow flips a throwaway facet pending → ready', async ({ page }) 
   console.log('[smoke] created', smokeId)
 
   try {
-    // 2. Approve it through the real UI.
+    // 2. Approve it through the real keyboard path.
     await openInbox(page)
-    await page.locator('.inbox-filter-text').fill('APPROVAL-INBOX-SMOKE')
-    // The filter narrows to a single group (the trak root); expand it.
+    const totalBefore = parseInt(await page.locator('.inbox-total').innerText(), 10)
+    await page.locator('.inbox-filter-text').fill('NAV-CONSOLIDATION-SMOKE')
+    // The filter narrows to a single group (the trak root).
     await expect(page.locator('.inbox-group')).toHaveCount(1, { timeout: 10000 })
-    await page.locator('.inbox-group-toggle').first().click()
+    // Blur the filter input so keys reach the page-level handler, then
+    // drive the cursor onto the (only) row and hit `a`.
+    await page.locator('.inbox-filter-text').blur()
+    await page.keyboard.press('j')
     const row = page.locator(`.inbox-row[data-facet-id="${smokeId}"]`)
-    await expect(row).toBeVisible({ timeout: 10000 })
+    await expect(row).toHaveClass(/is-cursor/, { timeout: 10000 })
     await page.screenshot({ path: `${SCREENSHOTS}/inbox-smoke-before.png` })
-    await row.locator('.inbox-approve').click()
+    await page.keyboard.press('a')
     await expect(row.locator('.badge-ready')).toBeVisible({ timeout: 10000 })
     await page.screenshot({ path: `${SCREENSHOTS}/inbox-smoke-approved.png` })
 
@@ -140,8 +216,19 @@ test('approve flow flips a throwaway facet pending → ready', async ({ page }) 
       )
       .toBe('ready')
     console.log('[smoke] verified status=ready')
+
+    // 4. Pending count must be back to its pre-smoke value after refresh.
+    await page.locator('.inbox-filter-text').fill('')
+    await page.locator('.inbox-refresh').click()
+    await expect
+      .poll(
+        async () => parseInt(await page.locator('.inbox-total').innerText(), 10),
+        { timeout: 20000 },
+      )
+      .toBe(totalBefore - 1) // the smoke facet itself left the queue
+    console.log('[smoke] pending count back to baseline')
   } finally {
-    // 4. Delete the throwaway facet regardless of outcome.
+    // 5. Delete the throwaway facet regardless of outcome.
     for await (const ev of facet.delete(smokeId!)) {
       if (ev.type === 'facet_deleted') console.log('[smoke] deleted', ev.id)
     }
