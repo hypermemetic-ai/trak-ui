@@ -232,10 +232,68 @@ body {
 
 /* DagView column: open-strip above the scrollable canvas. */
 .dag-stage {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* ─── DAG-LAB layout switcher ────────────────────────────────────────────── */
+
+.dag-layout-switch {
+  position: absolute;
+  top: 10px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: rgba(22, 27, 34, 0.92);
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.dag-layout-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #8b949e;
+}
+
+.dag-layout-switch select {
+  background: #0d1117;
+  color: #c9d1d9;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.dag-layout-switch select:focus { outline: none; border-color: #58a6ff; }
+
+/* ─── Zones (lanes / waves / epic columns) ───────────────────────────────── */
+
+.dag-zone {
+  position: absolute;
+  z-index: 0;
+  background: rgba(33, 38, 45, 0.35);
+  border: 1px solid #21262d;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.dag-zone-label {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #8b949e;
 }
 
 /* ─── Open-items strip (manage what's dissolved) ─────────────────────────── */
@@ -339,6 +397,16 @@ body {
     transform: none;
   }
 }
+
+/* Tile-mode cards (treemap / icicle) stretch to the layout rect. */
+.dag-node.fill {
+  max-width: none;
+  width: auto;
+  overflow: hidden;
+  align-items: flex-start;
+  padding: 6px 8px;
+}
+.dag-node.fill .dag-title { max-width: none; flex: 1; }
 
 /* An expanded card: its children are dissolved into the graph below. */
 .dag-node.open { border-style: dashed; }

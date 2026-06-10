@@ -50,6 +50,15 @@ export interface PlacedNode {
   abs: Rect
   /** The node is expanded: its children are dissolved into the graph. */
   expanded: boolean
+  /** Card stretches to the rect (treemap/icicle tiles) instead of
+   *  shrink-wrapping its content. */
+  fill?: boolean
+}
+
+/** A labeled background region (swimlane, wave band, epic column). */
+export interface LayoutZone {
+  label: string
+  rect: Rect
 }
 
 export interface ContainmentPair {
@@ -61,13 +70,19 @@ export interface ContainmentPair {
 
 export interface DagLayout {
   nodes: Map<string, PlacedNode>
-  /** dagre edge routes in canvas coords. Keys: `${up}->${down}` for
-   *  depends_on, `contain:${p}->${c}` for containment. */
+  /** Edge routes in canvas coords. Keys: `${up}->${down}` for depends_on,
+   *  `contain:${p}->${c}` for containment. */
   routes: Map<string, Pt[]>
   /** Parent→child pairs to render as containment edges. */
   containment: ContainmentPair[]
   /** Size of the root container element. */
   rootSize: Size
+  /** 'strict' (default): dagre routes validated against cards, Manhattan
+   *  fallback. 'overlay': routes render as given; dep edges without a
+   *  route get a plain bezier — for layouts where cards tile the plane. */
+  edgeMode?: 'strict' | 'overlay'
+  /** Labeled background regions rendered behind the cards. */
+  zones?: LayoutZone[]
 }
 
 // Spacing constants.
@@ -207,10 +222,20 @@ interface ComponentResult {
   size: Size
 }
 
-/** Dagre layered layout (rankdir TB) for one connected component. */
-export function dagreLayout(items: readonly Item[], edges: readonly GEdge[]): ComponentResult {
+/** Dagre layered layout for one connected component. */
+export function dagreLayout(
+  items: readonly Item[],
+  edges: readonly GEdge[],
+  rankdir: 'TB' | 'LR' = 'TB',
+): ComponentResult {
   const g = new dagre.graphlib.Graph()
-  g.setGraph({ rankdir: 'TB', ranksep: RANK_SEP, nodesep: NODE_SEP, marginx: 0, marginy: 0 })
+  g.setGraph({
+    rankdir,
+    ranksep: rankdir === 'LR' ? RANK_SEP + 24 : RANK_SEP,
+    nodesep: NODE_SEP,
+    marginx: 0,
+    marginy: 0,
+  })
   g.setDefaultEdgeLabel(() => ({}))
   for (const it of items) g.setNode(it.id, { width: it.size.w, height: it.size.h })
 
@@ -277,6 +302,137 @@ export function dagreLayout(items: readonly Item[], edges: readonly GEdge[]): Co
   return { pos, routes, size: { w: maxX - minX, h: maxY - minY } }
 }
 
+// ─── Shared visible-graph builder (used by every layout engine) ────────────
+
+export interface VisibleGraph {
+  /** Visible nodes in tree pre-order. */
+  nodes: DagNode[]
+  byId: Map<string, DagNode>
+  /** Ids whose children are dissolved into the graph. */
+  expanded: Set<string>
+  /** Visible direct children of a visible (or root) id, render-filtered. */
+  childrenOf: (id: string) => DagNode[]
+  /** depends_on pairs among visible nodes, deduped, upstream→downstream. */
+  deps: { up: string; down: string }[]
+  /** Expanded parent → visible child pairs. */
+  containment: ContainmentPair[]
+  /** Visible-tree depth (top-level = 0). */
+  depth: Map<string, number>
+  /** Total subtree size in the FULL index (visible or not), incl. self. */
+  subtreeSize: (id: string) => number
+}
+
+export function buildVisibleGraph(
+  index: DagIndex,
+  open: ReadonlySet<string>,
+  showArchived: boolean,
+  edges: readonly DagEdge[],
+): VisibleGraph {
+  const nodes: DagNode[] = []
+  const expanded = new Set<string>()
+  const depth = new Map<string, number>()
+  const walk = (pid: string, d: number): void => {
+    for (const c of renderableChildren(index, pid, showArchived)) {
+      nodes.push(c)
+      depth.set(c.id, d)
+      if (open.has(c.id) && renderableChildren(index, c.id, showArchived).length > 0) {
+        expanded.add(c.id)
+        walk(c.id, d + 1)
+      }
+    }
+  }
+  walk(index.rootId, 0)
+  const vis = new Set(nodes.map((n) => n.id))
+
+  const deps: { up: string; down: string }[] = []
+  const seen = new Set<string>()
+  for (const e of edges) {
+    if (e.kind !== 'depends_on' || e.fromId === e.toId) continue
+    if (!vis.has(e.fromId) || !vis.has(e.toId)) continue
+    const key = `${e.toId}->${e.fromId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    deps.push({ up: e.toId, down: e.fromId })
+  }
+
+  const containment: ContainmentPair[] = []
+  for (const p of expanded) {
+    for (const c of renderableChildren(index, p, showArchived)) {
+      containment.push({ p, c: c.id })
+    }
+  }
+
+  const sizeMemo = new Map<string, number>()
+  const subtreeSize = (id: string): number => {
+    const hit = sizeMemo.get(id)
+    if (hit !== undefined) return hit
+    let total = 1
+    for (const c of index.childrenOf.get(id) ?? []) total += subtreeSize(c.id)
+    sizeMemo.set(id, total)
+    return total
+  }
+
+  return {
+    nodes,
+    byId: new Map(nodes.map((n) => [n.id, n])),
+    expanded,
+    childrenOf: (id: string) =>
+      renderableChildren(index, id, showArchived).filter(
+        (c) => vis.has(c.id) || id === index.rootId,
+      ),
+    deps,
+    containment,
+    depth,
+    subtreeSize,
+  }
+}
+
+/** Public card-size lookup for layout engines. */
+export function cardSizeOf(sizes: SizeMap, n: DagNode): Size {
+  return cardSize(sizes, n)
+}
+
+/** Normalize node rects to a (0,0) origin and compute the canvas size. */
+export function normalize(
+  nodes: Map<string, PlacedNode>,
+  routes?: Map<string, Pt[]>,
+  pad = 0,
+): Size {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of nodes.values()) {
+    minX = Math.min(minX, p.rel.x)
+    minY = Math.min(minY, p.rel.y)
+    maxX = Math.max(maxX, p.rel.x + p.rel.w)
+    maxY = Math.max(maxY, p.rel.y + p.rel.h)
+  }
+  if (routes) {
+    for (const pts of routes.values()) {
+      for (const q of pts) {
+        minX = Math.min(minX, q.x)
+        minY = Math.min(minY, q.y)
+        maxX = Math.max(maxX, q.x)
+        maxY = Math.max(maxY, q.y)
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) return { w: 0, h: 0 }
+  const dx = pad - minX
+  const dy = pad - minY
+  for (const p of nodes.values()) {
+    p.rel = { ...p.rel, x: p.rel.x + dx, y: p.rel.y + dy }
+    p.abs = p.rel
+  }
+  if (routes) {
+    for (const [k, pts] of routes) {
+      routes.set(k, pts.map((q) => ({ x: q.x + dx, y: q.y + dy })))
+    }
+  }
+  return { w: maxX - minX + 2 * pad, h: maxY - minY + 2 * pad }
+}
+
 // ─── The full flat layout ───────────────────────────────────────────────────
 
 /** Union-find with path compression. */
@@ -301,6 +457,8 @@ export function computeLayout(
   /** Viewport content width — the pack wraps inside it so nodes stay on
    *  screen. (A genuinely wide dependency component still scrolls.) */
   maxWidth: number = Infinity,
+  /** TB = mermaid TD (default); LR = the metro/pipeline reading. */
+  rankdir: 'TB' | 'LR' = 'TB',
 ): DagLayout {
   // ── Visible set (same walk the store uses) ────────────────────────────
   const visible: DagNode[] = []
@@ -415,7 +573,7 @@ export function computeLayout(
         .filter((d) => idSet.has(d.up))
         .map((d) => ({ v: d.up, w: d.down, key: `${d.up}->${d.down}`, weight: 2 })),
     ]
-    const comp = dagreLayout(items, gEdges)
+    const comp = dagreLayout(items, gEdges, rankdir)
     blocks.push({ id: root, size: comp.size, comp })
   }
 

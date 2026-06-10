@@ -28,6 +28,7 @@ import {
   type Rect,
   type Pt,
 } from '../src/core/layout'
+import { LAYOUT_MODES, layoutMode, type LayoutInput } from '../src/core/layouts'
 import {
   routeCross,
   roundedPath,
@@ -436,6 +437,175 @@ describe('layout: dissolve semantics (expanded parents)', () => {
     const q = lay.nodes.get('q')!.abs
     expect(q.w).toBe(333)
     expect(q.h).toBe(77)
+  })
+})
+
+// ─── DAG-LAB layout modes ───────────────────────────────────────────────────
+
+describe('DAG-LAB layout modes', () => {
+  // root -> (A, B, C); A open with a1..a4; deps: a2 dep a1, B dep a3.
+  const fixture = (): DagNode[] => [
+    node({ id: ROOT, title: 'Workload' }),
+    node({ id: 'A', parentId: ROOT, title: 'A — alpha epic' }),
+    node({ id: 'B', parentId: ROOT, title: 'B — beta epic', status: 'ready' }),
+    node({ id: 'C', parentId: ROOT, title: 'C — gamma epic', status: 'done' }),
+    node({ id: 'a1', parentId: 'A', title: 'a1 task' }),
+    node({ id: 'a2', parentId: 'A', title: 'a2 task', status: 'active' }),
+    node({ id: 'a3', parentId: 'A', title: 'a3 task' }),
+    node({ id: 'a4', parentId: 'A', title: 'a4 loose task' }),
+  ]
+  const EDGES: DagEdge[] = [dep('a2', 'a1'), dep('B', 'a3')]
+  const VISIBLE = ['A', 'B', 'C', 'a1', 'a2', 'a3', 'a4']
+
+  const makeInput = (): LayoutInput => ({
+    index: buildIndex(fixture(), ROOT),
+    open: new Set(['A']),
+    showArchived: false,
+    edges: EDGES,
+    sizes: new Map<string, Size>(),
+    viewportW: 1200,
+    viewportH: 800,
+  })
+
+  for (const mode of LAYOUT_MODES) {
+    test(`${mode.id}: places every visible node with finite geometry inside the canvas`, () => {
+      const lay = mode.compute(makeInput())
+      expect(lay.rootSize.w).toBeGreaterThan(0)
+      expect(lay.rootSize.h).toBeGreaterThan(0)
+      for (const id of VISIBLE) {
+        const p = lay.nodes.get(id)
+        expect(p).toBeDefined()
+        const r = p!.rel
+        for (const v of [r.x, r.y, r.w, r.h]) {
+          expect(Number.isFinite(v)).toBe(true)
+        }
+        expect(r.w).toBeGreaterThan(0)
+        expect(r.h).toBeGreaterThan(0)
+        expect(r.x).toBeGreaterThanOrEqual(-0.5)
+        expect(r.y).toBeGreaterThanOrEqual(-0.5)
+        expect(r.x + r.w).toBeLessThanOrEqual(lay.rootSize.w + 0.5)
+        expect(r.y + r.h).toBeLessThanOrEqual(lay.rootSize.h + 0.5)
+      }
+    })
+  }
+
+  test('metro: upstream sits strictly left of its dependent (LR)', () => {
+    const lay = layoutMode('metro').compute(makeInput())
+    const a1 = lay.nodes.get('a1')!.abs
+    const a2 = lay.nodes.get('a2')!.abs
+    expect(a1.x + a1.w).toBeLessThanOrEqual(a2.x)
+  })
+
+  test('waves: unblocked nodes band above blocked ones; zones labeled', () => {
+    const lay = layoutMode('waves').compute(makeInput())
+    expect(lay.zones!.length).toBeGreaterThan(1)
+    expect(lay.zones![0]!.label).toContain('wave 0')
+    // a2 is blocked by a1 (pending) → strictly deeper band than a1.
+    expect(lay.nodes.get('a2')!.abs.y).toBeGreaterThan(lay.nodes.get('a1')!.abs.y)
+    // C depends on nothing → wave 0 like a1.
+    expect(Math.round(lay.nodes.get('C')!.abs.y)).toBeLessThanOrEqual(
+      Math.round(lay.nodes.get('a2')!.abs.y),
+    )
+  })
+
+  test('lanes: every card sits inside its status lane zone', () => {
+    const lay = layoutMode('lanes').compute(makeInput())
+    const zoneFor = (label: string) => lay.zones!.find((z) => z.label === label)!
+    const within = (id: string, label: string): boolean => {
+      const r = lay.nodes.get(id)!.abs
+      const z = zoneFor(label).rect
+      return r.x >= z.x && r.x + r.w <= z.x + z.w + 0.5
+    }
+    expect(within('a1', 'pending')).toBe(true)
+    expect(within('a2', 'active')).toBe(true)
+    expect(within('B', 'ready')).toBe(true)
+    expect(within('C', 'done')).toBe(true)
+  })
+
+  test('icicle: children partition exactly the parent width (fill tiles)', () => {
+    const lay = layoutMode('icicle').compute(makeInput())
+    const A = lay.nodes.get('A')!.rel
+    expect(lay.nodes.get('A')!.fill).toBe(true)
+    const kids = ['a1', 'a2', 'a3', 'a4'].map((id) => lay.nodes.get(id)!.rel)
+    const left = Math.min(...kids.map((k) => k.x))
+    const right = Math.max(...kids.map((k) => k.x + k.w))
+    expect(Math.abs(left - A.x)).toBeLessThan(6)
+    expect(right).toBeLessThanOrEqual(A.x + A.w + 6)
+    for (const k of kids) expect(k.y).toBeGreaterThan(A.y + A.h - 6)
+  })
+
+  test('treemap: sibling tiles never overlap; collapsed mass beats a leaf', () => {
+    const lay = layoutMode('treemap').compute(makeInput())
+    const kids = ['a1', 'a2', 'a3', 'a4'].map((id) => lay.nodes.get(id)!.rel)
+    for (let i = 0; i < kids.length; i++)
+      for (let j = i + 1; j < kids.length; j++)
+        expect(rectsOverlap(kids[i]!, kids[j]!)).toBe(false)
+    // B (collapsed, subtree 1) vs A region: A's strip is a fill tile.
+    expect(lay.nodes.get('A')!.fill).toBe(true)
+    expect(lay.nodes.get('B')!.fill).toBe(true)
+  })
+
+  test('diagonal: pre-order staircase is monotone in x and y', () => {
+    const lay = layoutMode('diagonal').compute(makeInput())
+    const order = ['A', 'a1', 'a2', 'a3', 'a4', 'B', 'C']
+    for (let i = 1; i < order.length; i++) {
+      expect(lay.nodes.get(order[i]!)!.rel.x).toBeGreaterThan(lay.nodes.get(order[i - 1]!)!.rel.x)
+      expect(lay.nodes.get(order[i]!)!.rel.y).toBeGreaterThan(lay.nodes.get(order[i - 1]!)!.rel.y)
+    }
+    // Every dep edge has an explicit elbow route.
+    expect(lay.routes.has('a1->a2')).toBe(true)
+    expect(lay.routes.has('a3->B')).toBe(true)
+  })
+
+  test('outline: indented rows, gutter arcs for every dep', () => {
+    const lay = layoutMode('outline').compute(makeInput())
+    expect(lay.nodes.get('a1')!.rel.x).toBeGreaterThan(lay.nodes.get('A')!.rel.x)
+    // Rows strictly stack.
+    const ys = ['A', 'a1', 'a2', 'a3', 'a4', 'B', 'C'].map((id) => lay.nodes.get(id)!.rel.y)
+    for (let i = 1; i < ys.length; i++) expect(ys[i]!).toBeGreaterThan(ys[i - 1]!)
+    expect(lay.routes.has('a1->a2')).toBe(true)
+    expect(lay.routes.has('a3->B')).toBe(true)
+  })
+
+  test('force: deterministic and overlap-free', () => {
+    const one = layoutMode('force').compute(makeInput())
+    const two = layoutMode('force').compute(makeInput())
+    for (const id of VISIBLE) {
+      expect(one.nodes.get(id)!.rel).toEqual(two.nodes.get(id)!.rel)
+    }
+    const rects = VISIBLE.map((id) => one.nodes.get(id)!.rel)
+    for (let i = 0; i < rects.length; i++)
+      for (let j = i + 1; j < rects.length; j++)
+        expect(rectsOverlap(rects[i]!, rects[j]!)).toBe(false)
+  })
+
+  test('radial: children orbit on a deeper ring than their parent', () => {
+    const lay = layoutMode('radial').compute(makeInput())
+    // Estimate the shared center from the three top-level cards.
+    const center = (id: string) => {
+      const r = lay.nodes.get(id)!.rel
+      return { x: r.x + r.w / 2, y: r.y + r.h / 2 }
+    }
+    const tops = ['A', 'B', 'C'].map(center)
+    const cx = tops.reduce((a, p) => a + p.x, 0) / 3
+    const cy = tops.reduce((a, p) => a + p.y, 0) / 3
+    const dist = (p: { x: number; y: number }) => Math.hypot(p.x - cx, p.y - cy)
+    const ringTop = Math.max(...tops.map(dist))
+    for (const id of ['a1', 'a2', 'a3', 'a4']) {
+      expect(dist(center(id))).toBeGreaterThan(ringTop * 0.9)
+    }
+  })
+
+  test('epics: one ownership column zone per top-level epic', () => {
+    const lay = layoutMode('epics').compute(makeInput())
+    expect(lay.zones!.length).toBe(3)
+    // A's children stay within A's column zone.
+    const colA = lay.zones![0]!.rect
+    for (const id of ['A', 'a1', 'a2', 'a3', 'a4']) {
+      const r = lay.nodes.get(id)!.rel
+      expect(r.x).toBeGreaterThanOrEqual(colA.x)
+      expect(r.x + r.w).toBeLessThanOrEqual(colA.x + colA.w + 0.5)
+    }
   })
 })
 

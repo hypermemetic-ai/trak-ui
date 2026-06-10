@@ -41,14 +41,9 @@ import {
   type DagNode,
   type VisibleEdge,
 } from '@core/dag'
-import {
-  computeLayout,
-  EMPTY_LAYOUT,
-  type DagLayout,
-  type Rect,
-  type Size,
-} from '@core/layout'
-import { routeCross, roundedPath, polylineHitsRect } from '@core/route'
+import { EMPTY_LAYOUT, type DagLayout, type Rect, type Size } from '@core/layout'
+import { LAYOUT_MODES, DEFAULT_LAYOUT_MODE, layoutMode } from '@core/layouts'
+import { routeCross, roundedPath, polylineHitsRect, bezierRoute } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
 
 interface DagCtx {
@@ -98,6 +93,7 @@ function NodeCard(props: { id: string }) {
   const classes = (): string => {
     const f = n()
     const parts = ['dag-node', 'placed', f ? statusClass(f.status) : 'st-other']
+    if (filled()) parts.push('fill')
     if (isOpen()) parts.push('open')
     if (store.selected() === props.id) parts.push('selected')
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
@@ -107,8 +103,18 @@ function NodeCard(props: { id: string }) {
 
   const style = (): JSX.CSSProperties | undefined => {
     const p = layout().nodes.get(props.id)
-    return p ? { left: px(p.rel.x), top: px(p.rel.y) } : undefined
+    if (!p) return undefined
+    if (p.fill) {
+      return {
+        left: px(p.rel.x),
+        top: px(p.rel.y),
+        width: px(p.rel.w),
+        height: px(p.rel.h),
+      }
+    }
+    return { left: px(p.rel.x), top: px(p.rel.y) }
   }
+  const filled = (): boolean => layout().nodes.get(props.id)?.fill === true
 
   const measureKey = `card:${props.id}`
   onCleanup(() => {
@@ -173,6 +179,31 @@ function NodeCard(props: { id: string }) {
   )
 }
 
+// ─── Zone layer (swimlanes / wave bands / epic columns) ─────────────────────
+
+function ZoneLayer() {
+  const { layout } = useDag()
+  return (
+    <For each={layout().zones ?? []}>
+      {(z) => (
+        <div
+          class="dag-zone"
+          style={{
+            left: px(z.rect.x),
+            top: px(z.rect.y),
+            width: px(z.rect.w),
+            height: px(z.rect.h),
+          }}
+        >
+          <Show when={z.label}>
+            <span class="dag-zone-label">{z.label}</span>
+          </Show>
+        </div>
+      )}
+    </For>
+  )
+}
+
 // ─── Edge overlay ───────────────────────────────────────────────────────────
 
 interface EdgePath {
@@ -194,7 +225,9 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     return cards
   })
 
-  /** dagre route if it's clean, otherwise the Manhattan router. */
+  /** Strict mode: dagre route if clean, else the Manhattan router.
+   *  Overlay mode (tiled/experimental layouts): the provided route as-is,
+   *  else a plain facing-sides bezier. */
   const routeFor = (
     key: string,
     fromId: string,
@@ -204,12 +237,15 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     const s = lay.nodes.get(fromId)?.abs
     const t = lay.nodes.get(toId)?.abs
     if (!s || !t) return null
+    const given = lay.routes.get(key)
+    if (lay.edgeMode === 'overlay') {
+      return given ? roundedPath(given, 10) : bezierRoute(s, t)
+    }
     const obstacles = world()
       .filter((c) => c.id !== fromId && c.id !== toId)
       .map((c) => c.rect)
-    const dagreRoute = lay.routes.get(key)
-    if (dagreRoute && !polylineHitsRect(dagreRoute, obstacles)) {
-      return roundedPath(dagreRoute)
+    if (given && !polylineHitsRect(given, obstacles)) {
+      return roundedPath(given)
     }
     return roundedPath(routeCross(s, t, obstacles))
   }
@@ -227,15 +263,17 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     }
     for (const { p, c } of lay.containment) {
       if (depPairs.has(`${p}|${c}`)) continue
-      // Containment is decoration: render dagre's route when it's clean,
-      // otherwise draw nothing (no Manhattan detours for tree edges).
+      // Containment is decoration: render the provided route when it's
+      // clean (strict) or as-is (overlay); never Manhattan-reroute it.
       const route = lay.routes.get(`contain:${p}->${c}`)
       if (!route) continue
-      const obstacles = world()
-        .filter((w) => w.id !== p && w.id !== c)
-        .map((w) => w.rect)
-      if (polylineHitsRect(route, obstacles)) continue
-      out.push({ key: `contain:${p}->${c}`, d: roundedPath(route), kind: 'containment', dep: false })
+      if (lay.edgeMode !== 'overlay') {
+        const obstacles = world()
+          .filter((w) => w.id !== p && w.id !== c)
+          .map((w) => w.rect)
+        if (polylineHitsRect(route, obstacles)) continue
+      }
+      out.push({ key: `contain:${p}->${c}`, d: roundedPath(route, 10), kind: 'containment', dep: false })
     }
 
     for (const e of store.shownEdges()) {
@@ -308,6 +346,7 @@ export function DagView(props: { store: WorkloadStore }) {
     let next: Map<string, Size> | null = null
     for (const [key, el] of registry) {
       if (!el.isConnected) continue
+      if (el.classList.contains('fill')) continue // tile-sized, not natural
       const w = el.offsetWidth
       const h = el.offsetHeight
       if (w === 0 && h === 0) continue
@@ -341,9 +380,13 @@ export function DagView(props: { store: WorkloadStore }) {
   const [viewportW, setViewportW] = createSignal(
     typeof window !== 'undefined' ? Math.max(320, window.innerWidth) : Infinity,
   )
+  const [viewportH, setViewportH] = createSignal(
+    typeof window !== 'undefined' ? Math.max(320, window.innerHeight) : 800,
+  )
   const measureViewport = (el: HTMLElement): void => {
-    // The scroll container's client width minus the canvas padding (24px×2).
+    // The scroll container's client size minus the canvas padding (24px×2).
     setViewportW(Math.max(320, el.clientWidth - 48))
+    setViewportH(Math.max(320, el.clientHeight - 48))
   }
   const scrollRef = (el: HTMLDivElement): void => {
     measureViewport(el)
@@ -354,18 +397,25 @@ export function DagView(props: { store: WorkloadStore }) {
 
   // ── Layout (recomputes when the visible set, edges, sizes, or viewport
   //    change) ───────────────────────────────────────────────────────────────
+  // ── Layout mode (DAG-LAB switcher; persisted) ─────────────────────────────
+  const [mode, setMode] = createSignal(
+    (typeof localStorage !== 'undefined' && localStorage.getItem('trak-ui.layout')) ||
+      DEFAULT_LAYOUT_MODE,
+  )
+
   const layout = createMemo<DagLayout>(() => {
     const idx = props.store.index()
     if (!idx) return EMPTY_LAYOUT
     const t0 = performance.now()
-    const result = computeLayout(
-      idx,
-      props.store.openSet(),
-      props.store.showArchived(),
-      props.store.edges(),
-      sizes(),
-      viewportW(),
-    )
+    const result = layoutMode(mode()).compute({
+      index: idx,
+      open: props.store.openSet(),
+      showArchived: props.store.showArchived(),
+      edges: props.store.edges(),
+      sizes: sizes(),
+      viewportW: viewportW(),
+      viewportH: viewportH(),
+    })
     if (typeof window !== 'undefined') {
       ;(window as unknown as { __dagLayoutMs?: number }).__dagLayoutMs =
         performance.now() - t0
@@ -373,9 +423,16 @@ export function DagView(props: { store: WorkloadStore }) {
     return result
   })
 
-  // Playwright hook (read-only) — mirrors window.__trakStore.
+  // Playwright hooks (read-only) — mirror window.__trakStore.
   if (typeof window !== 'undefined') {
-    ;(window as unknown as { __dagLayout?: unknown }).__dagLayout = layout
+    const w = window as unknown as {
+      __dagLayout?: unknown
+      __dagLayoutMode?: unknown
+      __dagSetLayout?: unknown
+    }
+    w.__dagLayout = layout
+    w.__dagLayoutMode = mode
+    w.__dagSetLayout = (id: string) => switchLayout(id)
   }
 
   // ── Expand/collapse with FLIP ─────────────────────────────────────────────
@@ -403,6 +460,12 @@ export function DagView(props: { store: WorkloadStore }) {
   onCleanup(() => clearTimeout(settleTimer))
 
   const toggle = (id: string): void => reflow(() => props.store.toggleOpen(id))
+
+  const switchLayout = (id: string): void => {
+    if (id === untrack(mode)) return
+    reflow(() => setMode(id))
+    if (typeof localStorage !== 'undefined') localStorage.setItem('trak-ui.layout', id)
+  }
 
   const collapseAll = (): void =>
     reflow(() => {
@@ -478,6 +541,21 @@ export function DagView(props: { store: WorkloadStore }) {
         }
       >
         <div class="dag-stage">
+          <div class="dag-layout-switch" title={layoutMode(mode()).blurb}>
+            <span class="dag-layout-label">layout</span>
+            <select
+              value={mode()}
+              onChange={(e) => switchLayout(e.currentTarget.value)}
+            >
+              <For each={LAYOUT_MODES}>
+                {(m) => (
+                  <option value={m.id} title={m.blurb}>
+                    {m.name}
+                  </option>
+                )}
+              </For>
+            </select>
+          </div>
           <Show when={props.store.open().length > 0}>
             <div class="dag-open-strip">
             <span class="dag-open-label">open</span>
@@ -517,6 +595,7 @@ export function DagView(props: { store: WorkloadStore }) {
                 class="dag-root-row"
                 style={{ width: px(layout().rootSize.w), height: px(layout().rootSize.h) }}
               >
+                <ZoneLayer />
                 <EdgeLayer settling={settling} />
                 <For each={flat()}>{(id) => <NodeCard id={id} />}</For>
               </div>

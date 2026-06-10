@@ -345,6 +345,27 @@ function aStar(
   return pts
 }
 
+/** Plain facing-sides cubic bezier between two rects — the overlay-mode
+ *  default for dep edges when a layout provides no explicit route. */
+export function bezierRoute(s: Rect, t: Rect): string {
+  const sc = { x: cx(s), y: cy(s) }
+  const tc = { x: cx(t), y: cy(t) }
+  const dx = tc.x - sc.x
+  const dy = tc.y - sc.y
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const sgn = dx >= 0 ? 1 : -1
+    const x1 = sc.x + (sgn * s.w) / 2
+    const x2 = tc.x - (sgn * t.w) / 2
+    const o = Math.min(Math.max(Math.abs(x2 - x1) / 2, 32), 180) * sgn
+    return `M ${x1} ${sc.y} C ${x1 + o} ${sc.y}, ${x2 - o} ${tc.y}, ${x2} ${tc.y}`
+  }
+  const sgn = dy >= 0 ? 1 : -1
+  const y1 = sc.y + (sgn * s.h) / 2
+  const y2 = tc.y - (sgn * t.h) / 2
+  const o = Math.min(Math.max(Math.abs(y2 - y1) / 2, 32), 180) * sgn
+  return `M ${sc.x} ${y1} C ${sc.x} ${y1 + o}, ${tc.x} ${y2 - o}, ${tc.x} ${y2}`
+}
+
 // ─── Path rendering ─────────────────────────────────────────────────────────
 
 /** Drop repeated and collinear points (works for any polyline). */
