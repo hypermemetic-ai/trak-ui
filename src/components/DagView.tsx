@@ -41,6 +41,7 @@ import {
   renderableChildren,
   statusClass,
   isMachineRequested,
+  isUrgent,
   neighborhood,
   incidentEdgeKeys,
   type DagNode,
@@ -93,6 +94,10 @@ function NodeCard(props: { id: string }) {
     const f = n()
     return f ? isMachineRequested(f.meta) : false
   }
+  const urgentFlag = (): boolean => {
+    const f = n()
+    return f ? isUrgent(f.meta) : false
+  }
   /** Additive hover highlight: in the hovered neighborhood -> halo.
    *  Everything outside stays at full opacity (no dimming, ever). */
   const halo = (): boolean => {
@@ -108,6 +113,7 @@ function NodeCard(props: { id: string }) {
     if (store.selected() === props.id) parts.push('selected')
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
     if (halo()) parts.push('halo')
+    if (urgentFlag()) parts.push('urgent')
     return parts.join(' ')
   }
 
@@ -147,6 +153,11 @@ function NodeCard(props: { id: string }) {
       onMouseLeave={() => store.setHoverNode(null)}
     >
       <span class="dag-dot" title={n()?.status ?? ''} />
+      <Show when={urgentFlag()}>
+        <span class="dag-urgent" title="urgent">
+          ⚑
+        </span>
+      </Show>
       <span class="dag-title">{n()?.title ?? props.id}</span>
       <button
         type="button"

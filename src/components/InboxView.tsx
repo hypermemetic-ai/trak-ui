@@ -18,7 +18,7 @@ import { For, Show, createSignal, createMemo, createEffect, onMount, onCleanup }
 import type { InboxStore } from '@core/inbox-store'
 import type { WorkloadStore } from '@core/workload-store'
 import type { PendingItem, InboxGroup } from '@core/inbox'
-import { shortId, shortDate } from '@core/inbox'
+import { shortId, shortDate, isUrgentPriority } from '@core/inbox'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface InboxViewProps {
@@ -67,10 +67,18 @@ export function InboxView(props: InboxViewProps) {
     return null
   }
 
-  const totalShown = createMemo(() => inbox.groups().reduce((n, g) => n + g.items.length, 0))
+  const totalShown = createMemo(
+    () =>
+      inbox.urgentItems().length +
+      inbox.groups().reduce((n, g) => n + g.items.length, 0),
+  )
 
-  /** All rows in display order — the cursor's traversal space. */
-  const allRows = createMemo<PendingItem[]>(() => inbox.groups().flatMap((g) => g.items))
+  /** All rows in display order — the cursor's traversal space. The pinned
+   *  URGENT section renders first, so its rows lead the traversal. */
+  const allRows = createMemo<PendingItem[]>(() => [
+    ...inbox.urgentItems(),
+    ...inbox.groups().flatMap((g) => g.items),
+  ])
 
   const moveCursor = (delta: 1 | -1): void => {
     const rows = allRows()
@@ -131,6 +139,15 @@ export function InboxView(props: InboxViewProps) {
         if (id) {
           e.preventDefault()
           void inbox.approve(id)
+        }
+        break
+      }
+      case 'u': {
+        const id = cursor()
+        if (id) {
+          e.preventDefault()
+          const it = allRows().find((r) => r.id === id)
+          if (it) void inbox.setUrgent(id, !isUrgentPriority(it.priority))
         }
         break
       }
@@ -228,11 +245,14 @@ export function InboxView(props: InboxViewProps) {
 
   const Row = (item: PendingItem) => {
     const state = () => inbox.rowState(item.id)
+    const urgent = isUrgentPriority(item.priority)
     return (
       <div
         class={`inbox-row ${state().kind === 'approved' ? 'is-approved' : ''} ${
-          cursor() === item.id ? 'is-cursor' : ''
-        } ${openBody() === item.id ? 'is-open' : ''}`}
+          urgent ? 'is-urgent' : ''
+        } ${cursor() === item.id ? 'is-cursor' : ''} ${
+          openBody() === item.id ? 'is-open' : ''
+        }`}
         data-facet-id={item.id}
       >
         <div
@@ -262,6 +282,30 @@ export function InboxView(props: InboxViewProps) {
           >
             open in DAG →
           </button>
+          {/* Urgent promote/clear toggle (TE-5). Marking pins the row into
+              the URGENT section at the top; clearing returns it to its
+              group. The click is the authorization. */}
+          <button
+            type="button"
+            class={`inbox-urgent-toggle ${urgent ? 'on' : ''}`}
+            disabled={!!inbox.writeDenied() || inbox.urgentState(item.id).kind === 'saving'}
+            title={
+              writeHint() ??
+              (urgent
+                ? 'clear urgent — return this row to its group'
+                : 'mark urgent — pin this row to the top of the inbox')
+            }
+            onClick={(ev) => {
+              ev.stopPropagation()
+              void inbox.setUrgent(item.id, !urgent)
+            }}
+          >
+            {inbox.urgentState(item.id).kind === 'saving'
+              ? '⚑ saving…'
+              : urgent
+                ? '⚑ clear'
+                : '⚑ urgent'}
+          </button>
           <Show
             when={state().kind !== 'approved'}
             fallback={<span class="badge badge-ready">ready</span>}
@@ -289,6 +333,20 @@ export function InboxView(props: InboxViewProps) {
               disabled={!!inbox.writeDenied()}
               title={writeHint()}
               onClick={() => void inbox.approve(item.id)}
+            >
+              retry
+            </button>
+          </div>
+        </Show>
+        <Show when={inbox.urgentState(item.id).kind === 'error'}>
+          <div class="inbox-row-error">
+            {(inbox.urgentState(item.id) as { kind: 'error'; message: string }).message}
+            <button
+              type="button"
+              class="inbox-retry"
+              disabled={!!inbox.writeDenied()}
+              title={writeHint()}
+              onClick={() => void inbox.setUrgent(item.id, !urgent)}
             >
               retry
             </button>
@@ -358,6 +416,22 @@ export function InboxView(props: InboxViewProps) {
       </Show>
 
       <div class="inbox-groups">
+        {/* Pinned URGENT section (TE-5): every urgent row, across all
+            groups, always expanded, at the very top. */}
+        <Show when={inbox.urgentItems().length > 0}>
+          <section class="inbox-group inbox-urgent-section">
+            <header class="inbox-group-header inbox-urgent-header">
+              <span class="inbox-urgent-marker" aria-hidden="true">
+                ⚑
+              </span>
+              <span class="inbox-group-title">URGENT</span>
+              <span class="inbox-group-count">{inbox.urgentItems().length}</span>
+            </header>
+            <div class="inbox-rows">
+              <For each={inbox.urgentItems()}>{(item) => Row(item)}</For>
+            </div>
+          </section>
+        </Show>
         <For each={inbox.groups()}>
           {(g) => (
             <section class="inbox-group">
@@ -370,7 +444,13 @@ export function InboxView(props: InboxViewProps) {
             </section>
           )}
         </For>
-        <Show when={!inbox.loading() && inbox.groups().length === 0}>
+        <Show
+          when={
+            !inbox.loading() &&
+            inbox.groups().length === 0 &&
+            inbox.urgentItems().length === 0
+          }
+        >
           <div class="inbox-empty">
             <Show
               when={inbox.items().length === 0 || inbox.pendingCount() === 0}
@@ -391,7 +471,7 @@ export function InboxView(props: InboxViewProps) {
 
       <footer class="kbd-hints">
         <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>enter</kbd> body · <kbd>a</kbd> approve ·{' '}
-        <kbd>esc</kbd> close
+        <kbd>u</kbd> urgent · <kbd>esc</kbd> close
       </footer>
     </div>
   )

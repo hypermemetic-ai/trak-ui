@@ -12,7 +12,7 @@ import { createSignal, createEffect, createMemo, For, Show, onCleanup, untrack }
 import type { WorkloadStore } from '@core/workload-store'
 import type { InboxStore } from '@core/inbox-store'
 import type { TrakConnection } from '@core/connection'
-import { isMachineRequested, statusClass, type DagNode } from '@core/dag'
+import { isMachineRequested, isUrgent, statusClass, type DagNode } from '@core/dag'
 import type { Comment, TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 
@@ -172,6 +172,33 @@ export function DagPanel(props: {
     await attempt()
   }
 
+  // ── Urgent promotion (TE-5) — beside the machine-request switch ──────────
+  const urgent = (): boolean => {
+    const f = facet()
+    return f ? isUrgent(f.meta) : false
+  }
+
+  const toggleUrgent = async (): Promise<void> => {
+    const f = facet()
+    const inbox = props.inbox
+    if (!f || !inbox) return
+    const want = !urgent()
+    setActionError(null)
+    // The write path is the inbox store's setUrgent: one RPC, optimistic
+    // inbox move, facet_updated forwarded into the DAG store. Auth bounces
+    // park on the session queue inside setUrgent.
+    const ok = await inbox.setUrgent(f.id, want)
+    if (ok) {
+      // Keep the fallback copy in sync when the facet lives outside the store.
+      if (!props.store.node(f.id)) {
+        setFetched({ ...f, meta: { ...f.meta, priority: want ? 'urgent' : '' } })
+      }
+    } else {
+      const st = inbox.urgentState(f.id)
+      if (st.kind === 'error') setActionError(st.message)
+    }
+  }
+
   const doArchive = async (): Promise<void> => {
     const f = facet()
     if (!f) return
@@ -286,6 +313,22 @@ export function DagPanel(props: {
                   ⚙ requested for machine implementation
                 </span>
               </label>
+
+              {/* Urgent switch (TE-5). Promotes the facet into the inbox's
+                  pinned URGENT section; clearing returns it to its group. */}
+              <Show when={props.inbox}>
+                <label class="dag-urgent-row">
+                  <input
+                    type="checkbox"
+                    checked={urgent()}
+                    disabled={props.inbox!.urgentState(f().id).kind === 'saving'}
+                    onChange={() => void toggleUrgent()}
+                  />
+                  <span class="dag-machine-label">
+                    ⚑ urgent — pinned to the top of the inbox
+                  </span>
+                </label>
+              </Show>
 
               <Show when={actionError()}>
                 <p class="error">{actionError()}</p>

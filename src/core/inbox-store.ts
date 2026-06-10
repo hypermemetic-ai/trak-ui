@@ -19,6 +19,7 @@ import type { TrakConnection } from './connection'
 import type { SessionStore } from './session'
 import { errorFromTrakEvent } from './session'
 import type { Facet, TrakEvent } from '../lib/trak/refs/types'
+import { extractData } from '../lib/trak/rpc'
 import {
   resolveAncestry,
   buildItems,
@@ -27,6 +28,8 @@ import {
   groupItemsUnder,
   pendingSubtreeOf,
   collectTags,
+  isUrgentPriority,
+  splitUrgent,
   type AncestryNode,
   type PendingItem,
   type InboxGroup,
@@ -38,6 +41,13 @@ export type RowState =
   | { kind: 'idle' }
   | { kind: 'approving' }
   | { kind: 'approved' }
+  | { kind: 'error'; message: string }
+
+/** Per-row urgent-toggle lifecycle (TE-5). Separate from RowState so a
+ *  failed promotion never collides with the approve machinery. */
+export type UrgentState =
+  | { kind: 'idle' }
+  | { kind: 'saving' }
   | { kind: 'error'; message: string }
 
 export interface BulkProgress {
@@ -73,7 +83,12 @@ export interface InboxStore {
   items: Accessor<PendingItem[]>
   /** Count of still-pending items — drives the nav badge. */
   pendingCount: Accessor<number>
-  /** Filtered + sorted + grouped view of the loaded items. */
+  /** Count of still-pending URGENT items — the badge's urgent suffix. */
+  urgentCount: Accessor<number>
+  /** Filtered + sorted urgent items — the pinned URGENT section at the very
+   *  top of the inbox (these are EXCLUDED from `groups`). */
+  urgentItems: Accessor<PendingItem[]>
+  /** Filtered + sorted + grouped view of the loaded NON-urgent items. */
   groups: Accessor<InboxGroup[]>
   /** Distinct tags across the full pending set (filter dropdown options). */
   tags: Accessor<string[]>
@@ -97,6 +112,12 @@ export interface InboxStore {
 
   approve: (id: string) => Promise<boolean>
   approveSubtree: (id: string) => Promise<void>
+  /** Promote / clear urgent on one facet (TE-5): `facet.update {id,
+   *  priority}` with "urgent" or "" (the backend's clear). Optimistic; the
+   *  facet_updated echo flows to onFacetUpdated so the DAG stays in sync.
+   *  Resolves true when the write landed. */
+  setUrgent: (id: string, urgent: boolean) => Promise<boolean>
+  urgentState: (id: string) => UrgentState
   refresh: () => Promise<void>
 }
 
@@ -134,15 +155,24 @@ export function createInboxStore(
   )
 
   const pendingCount = createMemo(() => livePending().length)
+  const urgentCount = createMemo(
+    () => livePending().filter((it) => isUrgentPriority(it.priority)).length,
+  )
   const tags = createMemo(() => collectTags(items()))
 
-  const groups = createMemo<InboxGroup[]>(() => {
+  const visibleSplit = createMemo(() => {
     // Filter on the FULL item list (approved rows stay visible, struck
     // through, until the next refresh) but order/group by the live sort.
+    // Urgent items split out into the pinned section (TE-5).
     const visible = filterItems(items(), textFilter(), tagFilter())
-    const sorted = sortItems(visible, sort())
-    return groupItemsUnder(sorted, opts.splitRootId?.() ?? null, opts.titleOf ?? (() => undefined))
+    return splitUrgent(sortItems(visible, sort()))
   })
+
+  const urgentItems = createMemo<PendingItem[]>(() => visibleSplit().urgent)
+
+  const groups = createMemo<InboxGroup[]>(() =>
+    groupItemsUnder(visibleSplit().rest, opts.splitRootId?.() ?? null, opts.titleOf ?? (() => undefined)),
+  )
 
   const subtreeOf = (id: string): PendingItem[] => pendingSubtreeOf(livePending(), id)
 
@@ -272,6 +302,71 @@ export function createInboxStore(
     if (progress.failures.length === 0) setBulkProgress(null)
   }
 
+  // ── Urgent promotion (TE-5) ───────────────────────────────────────────────
+  const [urgentStates, setUrgentStates] = createSignal<Map<string, UrgentState>>(new Map())
+
+  const urgentState = (id: string): UrgentState => urgentStates().get(id) ?? { kind: 'idle' }
+
+  const setUrgentState = (id: string, st: UrgentState): void => {
+    setUrgentStates((prev) => {
+      const next = new Map(prev)
+      if (st.kind === 'idle') next.delete(id)
+      else next.set(id, st)
+      return next
+    })
+  }
+
+  /** Patch one loaded item's priority in place (optimistic moves between the
+   *  pinned URGENT section and its group happen reactively off this). */
+  const patchPriority = (id: string, priority: string | null): void => {
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, priority } : it)))
+  }
+
+  /**
+   * Flip urgent on/off via `facet.update {id, priority}` — "urgent" promotes,
+   * "" clears (verified live: `null` is treated as not-provided). Optimistic:
+   * the row jumps to / leaves the pinned section immediately. Failures fan
+   * out exactly like approve: auth-required parks on the session queue,
+   * permission sets writeDenied, anything else is a per-row error + revert.
+   * The facet may live outside the pending set (DAG-panel toggles on
+   * non-pending facets) — the RPC still runs; the item patch is a no-op.
+   */
+  const setUrgent = async (id: string, urgent: boolean): Promise<boolean> => {
+    const prev = items().find((it) => it.id === id)?.priority ?? null
+    setUrgentState(id, { kind: 'saving' })
+    patchPriority(id, urgent ? 'urgent' : null) // optimistic
+    let ok = false
+    const attempt = async (): Promise<void> => {
+      try {
+        // The typed facet client doesn't surface `priority` — use the raw
+        // RPC layer (Layer 1), same as the machine-request toggle.
+        const stream = conn.rpc.call('facet.update', {
+          id,
+          priority: urgent ? 'urgent' : '',
+        })
+        for await (const ev of extractData<TrakEvent>(stream)) {
+          if (ev.type === 'facet_updated') {
+            opts.onFacetUpdated?.(ev.facet)
+            patchPriority(id, ev.facet.meta?.priority || null) // "" reads as cleared
+          }
+          if (ev.type === 'error') throw errorFromTrakEvent(ev)
+        }
+        ok = true
+        setUrgentState(id, { kind: 'idle' })
+      } catch (err) {
+        if (session.intercept(err, attempt)) return // parked; replays after re-login
+        patchPriority(id, prev) // revert the optimistic move
+        const msg = err instanceof Error ? err.message : String(err)
+        setUrgentState(id, { kind: 'error', message: msg })
+        if (PERMISSION_RE.test(msg)) {
+          setWriteDenied(`write rejected: ${msg}`)
+        }
+      }
+    }
+    await attempt()
+    return ok
+  }
+
   // Kick off the initial load immediately so the nav badge has a number
   // shortly after login, before the inbox destination is ever opened.
   void refresh()
@@ -282,6 +377,8 @@ export function createInboxStore(
     loadStats,
     items,
     pendingCount,
+    urgentCount,
+    urgentItems,
     groups,
     tags,
     textFilter,
@@ -296,6 +393,8 @@ export function createInboxStore(
     subtreeOf,
     approve,
     approveSubtree,
+    setUrgent,
+    urgentState,
     refresh,
   }
 }

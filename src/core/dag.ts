@@ -50,6 +50,14 @@ export function isMachineRequested(meta: Record<string, unknown>): boolean {
   return meta['machineRequest'] === true || meta['machine_request'] === true
 }
 
+/** Is the facet promoted to urgent? (TE-5: `meta.priority` is free text —
+ *  the promoted tier is the literal "urgent", case-insensitive. The backend
+ *  clears with `priority: ""`, which reads as not-urgent here.) */
+export function isUrgent(meta: Record<string, unknown>): boolean {
+  const p = meta['priority']
+  return typeof p === 'string' && p.trim().toLowerCase() === 'urgent'
+}
+
 // ─── Index building ─────────────────────────────────────────────────────────
 
 export function buildIndex(nodes: readonly DagNode[], rootId: string): DagIndex {

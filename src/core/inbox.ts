@@ -70,13 +70,42 @@ export function buildItems(
 
 export type SortOrder = 'newest' | 'oldest'
 
-/** Sort by createdAt (ISO-8601 strings compare lexicographically). */
+/** Urgent-promotion semantics (TE-5). `meta.priority` is free text; the
+ *  promoted tier is the literal "urgent" (case-insensitive). The backend
+ *  treats `priority: ""` as cleared, so both "" and absent read as
+ *  no-priority here. */
+export function isUrgentPriority(priority: string | null | undefined): boolean {
+  return typeof priority === 'string' && priority.trim().toLowerCase() === 'urgent'
+}
+
+/** Sort by createdAt (ISO-8601 strings compare lexicographically), with
+ *  urgent items first regardless of date (TE-5: urgent-first inside groups;
+ *  the date order is preserved within each tier). */
 export function sortItems(
   items: readonly PendingItem[],
   order: SortOrder,
 ): PendingItem[] {
   const sorted = [...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  return order === 'newest' ? sorted.reverse() : sorted
+  const dated = order === 'newest' ? sorted.reverse() : sorted
+  return [
+    ...dated.filter((it) => isUrgentPriority(it.priority)),
+    ...dated.filter((it) => !isUrgentPriority(it.priority)),
+  ]
+}
+
+/**
+ * Split urgent items out of an (already filtered + sorted) list — the pinned
+ * URGENT section renders `urgent` at the very top of the inbox, across all
+ * groups; `rest` flows into the normal epic grouping. Order is preserved.
+ */
+export function splitUrgent(items: readonly PendingItem[]): {
+  urgent: PendingItem[]
+  rest: PendingItem[]
+} {
+  const urgent: PendingItem[] = []
+  const rest: PendingItem[] = []
+  for (const it of items) (isUrgentPriority(it.priority) ? urgent : rest).push(it)
+  return { urgent, rest }
 }
 
 /** Case-insensitive title filter + exact tag filter (empty = no filter). */

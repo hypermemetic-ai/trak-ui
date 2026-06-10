@@ -354,6 +354,13 @@ export function App() {
               <Show when={(inbox()?.pendingCount() ?? 0) > 0}>
                 <span class="app-nav-badge">{inbox()!.pendingCount()}</span>
               </Show>
+              {/* Urgent suffix (TE-5): "486 · 3 urgent". A separate element
+                  so the plain count badge keeps its contract. */}
+              <Show when={(inbox()?.urgentCount() ?? 0) > 0}>
+                <span class="app-nav-urgent-badge">
+                  · {inbox()!.urgentCount()} urgent
+                </span>
+              </Show>
             </button>
           </nav>
           <Show when={store()!.view() === 'dag'}>

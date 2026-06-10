@@ -658,6 +658,18 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   text-shadow: 0 0 6px rgba(210, 153, 34, 0.5);
 }
 
+/* Urgent marker (TE-5): unmissable red flag + a red ring on the card. */
+.dag-urgent {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+  color: #f85149;
+  text-shadow: 0 0 6px rgba(248, 81, 73, 0.55);
+}
+.dag-node.urgent {
+  box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.45);
+}
+
 .dag-notes {
   flex: none;
   font-size: 11px;
@@ -781,7 +793,8 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   margin-bottom: 8px;
 }
 
-.dag-machine-row {
+.dag-machine-row,
+.dag-urgent-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -795,6 +808,9 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 }
 .dag-machine-row input { accent-color: #d29922; }
 .dag-machine-label { font-size: 13px; color: #c9d1d9; }
+/* Urgent switch (TE-5): the machine-row chrome with a red accent. Its own
+   class keeps `.dag-machine-row input` unambiguous for tests and tooling. */
+.dag-urgent-row input { accent-color: #f85149; }
 
 /* Notes */
 .dag-notes-section,
@@ -1106,6 +1122,15 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   line-height: 16px;
 }
 
+/* Urgent suffix on the inbox badge (TE-5): "486 · 3 urgent". */
+.app-nav-urgent-badge {
+  color: #f85149;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
 .inbox-main {
   flex: 1;
   display: flex;
@@ -1324,6 +1349,64 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 }
 .inbox-row:last-child { border-bottom: none; }
 .inbox-row.is-approved { opacity: 0.55; }
+
+/* ── Urgent promotion (TE-5) ─────────────────────────────────────────────── */
+
+/* Pinned URGENT section: always expanded, at the very top, red-framed. */
+.inbox-urgent-section { border-color: #cf222e; }
+.inbox-urgent-header {
+  background: rgba(207, 34, 46, 0.12);
+  padding-left: 12px;
+}
+.inbox-urgent-header .inbox-group-title {
+  color: #f85149;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.inbox-urgent-header .inbox-group-count {
+  background: #cf222e;
+  color: white;
+}
+.inbox-urgent-marker {
+  color: #f85149;
+  text-shadow: 0 0 6px rgba(248, 81, 73, 0.55);
+}
+
+/* Urgent rows are unmissable: red left band + tint, in the pinned section
+   and (urgent-first) inside groups alike. */
+.inbox-row.is-urgent {
+  border-left: 3px solid #f85149;
+  background: rgba(207, 34, 46, 0.06);
+}
+
+/* Promote / clear toggle on every row. */
+.inbox-urgent-toggle {
+  padding: 3px 10px;
+  background: transparent;
+  border: 1px solid #cf222e;
+  color: #f85149;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.inbox-urgent-toggle:hover:not(:disabled) { background: #cf222e; color: white; }
+.inbox-urgent-toggle.on {
+  background: #cf222e;
+  color: white;
+}
+.inbox-urgent-toggle.on:hover:not(:disabled) {
+  background: transparent;
+  color: #f85149;
+}
+.inbox-urgent-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  border-color: #30363d;
+  color: #8b949e;
+}
 
 .inbox-row-main {
   display: flex;
