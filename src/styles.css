@@ -369,6 +369,44 @@ body {
   flex-direction: column;
 }
 
+/* ─── Root as scope (TE-6) ────────────────────────────────────────────────
+   The Workload root renders as the scope housing the work: a container
+   header the dependency-ordered graph hangs under, with resolution-state
+   counts for the whole subtree. Right padding clears the absolutely
+   positioned layout switcher. */
+.dag-scope {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 340px 8px 16px;
+  background: linear-gradient(180deg, #161b22, #10151c);
+  border-bottom: 2px solid #30363d;
+}
+.dag-scope-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #8b949e;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.dag-scope-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #e6edf3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dag-scope-stats {
+  font-size: 12px;
+  color: #8b949e;
+  white-space: nowrap;
+}
+
 /* ─── Zoom controls (DAG-only chrome) ────────────────────────────────────── */
 
 .dag-zoom-ctrl {
@@ -658,6 +696,26 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   text-shadow: 0 0 6px rgba(210, 153, 34, 0.5);
 }
 
+/* Resolution-order marker (TE-6): every open card is either ready/next
+   (▸ green — all depends_on targets terminal) or blocked (⊘ red — at least
+   one open dependency). Blocked cards also dim slightly so the startable
+   frontier pops. Terminal/archived cards carry no marker. */
+.dag-dep {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 700;
+}
+.dag-dep.ready { color: #3fb950; }
+.dag-dep.blocked {
+  color: #e3645b;
+  text-shadow: 0 0 5px rgba(227, 100, 91, 0.4);
+}
+.dag-node.dep-blocked { opacity: 0.78; }
+.dag-node.dep-blocked:hover,
+.dag-node.dep-blocked.halo,
+.dag-node.dep-blocked.selected { opacity: 1; }
+
 /* Urgent marker (TE-5): unmissable red flag + a red ring on the card. */
 .dag-urgent {
   flex: none;
@@ -811,6 +869,50 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 /* Urgent switch (TE-5): the machine-row chrome with a red accent. Its own
    class keeps `.dag-machine-row input` unambiguous for tests and tooling. */
 .dag-urgent-row input { accent-color: #f85149; }
+
+/* Children in resolution order (TE-6). */
+.dag-panel-children { margin: 12px 0; }
+.dag-panel-children h3 {
+  font-size: 13px;
+  color: #c9d1d9;
+  margin: 0 0 6px;
+}
+.dag-panel-children h3 .meta { font-weight: 400; }
+.dag-child-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dag-panel-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: #c9d1d9;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dag-panel-child:hover { border-color: #58a6ff; }
+.dag-child-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st);
+}
+.dag-child-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Notes */
 .dag-notes-section,

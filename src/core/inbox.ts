@@ -19,6 +19,7 @@
 
 import type { Facet } from '../lib/trak/refs/types'
 import type { Ancestry } from './ancestry'
+import { topoOrder, type DagEdge } from './dag'
 
 // Ancestry resolution moved to core/ancestry.ts (shared with Browse's
 // breadcrumbs). Re-exported here so existing imports keep working.
@@ -106,6 +107,19 @@ export function splitUrgent(items: readonly PendingItem[]): {
   const rest: PendingItem[] = []
   for (const it of items) (isUrgentPriority(it.priority) ? urgent : rest).push(it)
   return { urgent, rest }
+}
+
+/**
+ * Dependency-first order inside a group (TE-6): items that other items in
+ * the SAME list depend on move above their dependents; everything else
+ * keeps the caller's order (urgent/date sort acts as the in-rank tiebreak).
+ * Cycle-safe — see topoOrder.
+ */
+export function orderByDependency(
+  items: readonly PendingItem[],
+  edges: readonly DagEdge[],
+): PendingItem[] {
+  return topoOrder(items, (it) => it.id, edges)
 }
 
 /** Case-insensitive title filter + exact tag filter (empty = no filter). */

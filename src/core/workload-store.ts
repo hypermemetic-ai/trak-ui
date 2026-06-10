@@ -40,6 +40,7 @@ import type { TrakEvent, Facet, Edge } from '../lib/trak/refs/types'
 import { extractData } from '../lib/trak/rpc'
 import {
   buildIndex,
+  blockedIds,
   visibleIds,
   visibleEdges,
   pruneOpen,
@@ -80,6 +81,10 @@ export interface WorkloadStore {
   visible: Accessor<Set<string>>
   /** depends_on edges with both endpoints visible, minus hidden ones. */
   shownEdges: Accessor<VisibleEdge[]>
+  /** Ids with at least one OPEN dependency (TE-6 resolution order):
+   *  a depends_on target that is not terminal (done/superseded/canceled).
+   *  Everything else with a non-terminal status reads as ready/next. */
+  blocked: Accessor<Set<string>>
 
   /** Which destination is showing: the DAG canvas or the approval inbox. */
   view: Accessor<View>
@@ -204,7 +209,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const index = createMemo<DagIndex | null>(() => {
     const rid = rootId()
     if (!rid) return null
-    return buildIndex([...facets().values()], rid)
+    // Edges fold sibling depends_on topology into childrenOf order (TE-6);
+    // before they land (background fetch) the order is plain createdAt.
+    return buildIndex([...facets().values()], rid, edges())
   })
 
   const openSet = createMemo(() => new Set(open()))
@@ -216,6 +223,11 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   })
 
   const hiddenSet = createMemo(() => new Set(hiddenEdges()))
+
+  // Resolution order (TE-6): recomputes when edges land OR any facet's
+  // status changes (applyFacet routes status flips through the facets map,
+  // so a dependency completing flips its dependents live).
+  const blocked = createMemo<Set<string>>(() => blockedIds(facets(), edges()))
 
   const shownEdges = createMemo<VisibleEdge[]>(() => {
     const idx = index()
@@ -560,6 +572,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     edges,
     visible,
     shownEdges,
+    blocked,
     view,
     setView,
     openInDag,

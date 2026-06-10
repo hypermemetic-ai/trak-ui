@@ -12,7 +12,14 @@ import { createSignal, createEffect, createMemo, For, Show, onCleanup, untrack }
 import type { WorkloadStore } from '@core/workload-store'
 import type { InboxStore } from '@core/inbox-store'
 import type { TrakConnection } from '@core/connection'
-import { isMachineRequested, isUrgent, statusClass, type DagNode } from '@core/dag'
+import {
+  isMachineRequested,
+  isUrgent,
+  isTerminalStatus,
+  renderableChildren,
+  statusClass,
+  type DagNode,
+} from '@core/dag'
 import type { Comment, TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 
@@ -232,6 +239,23 @@ export function DagPanel(props: {
     return sel ? props.store.ancestry(sel) : []
   })
 
+  // ── Children, dependency-first (TE-6) ─────────────────────────────────────
+  // The index already orders siblings topologically (dependencies before
+  // dependents, createdAt tiebreak) — this list renders that resolution
+  // order with a ready/blocked marker per open child.
+  const kids = createMemo<DagNode[]>(() => {
+    const sel = id()
+    const idx = props.store.index()
+    if (!sel || !idx) return []
+    return renderableChildren(idx, sel, props.store.showArchived())
+  })
+
+  const childDepState = (k: DagNode): 'ready' | 'blocked' | null => {
+    const s = k.status.toLowerCase()
+    if (s === 'archived' || isTerminalStatus(s)) return null
+    return props.store.blocked().has(k.id) ? 'blocked' : 'ready'
+  }
+
   const fmtTime = (iso: string): string => {
     const d = new Date(iso)
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
@@ -332,6 +356,51 @@ export function DagPanel(props: {
 
               <Show when={actionError()}>
                 <p class="error">{actionError()}</p>
+              </Show>
+
+              {/* Children in resolution order (TE-6): dependencies first,
+                  dependents after; ⊘ = blocked by an open dependency,
+                  ▸ = ready/next. */}
+              <Show when={kids().length > 0}>
+                <section class="dag-panel-children">
+                  <h3>
+                    children <span class="meta">(dependency order)</span>
+                  </h3>
+                  <ol class="dag-child-list">
+                    <For each={kids()}>
+                      {(k) => (
+                        <li>
+                          <button
+                            type="button"
+                            class="dag-panel-child"
+                            data-child-id={k.id}
+                            onClick={() => props.store.setSelected(k.id)}
+                          >
+                            <span
+                              class={`dag-child-dot ${statusClass(k.status)}`}
+                              title={k.status}
+                            />
+                            <Show when={childDepState(k)}>
+                              {(dep) => (
+                                <span
+                                  class={`dag-dep ${dep()}`}
+                                  title={
+                                    dep() === 'blocked'
+                                      ? 'blocked — waiting on open dependencies'
+                                      : 'ready — dependencies resolved'
+                                  }
+                                >
+                                  {dep() === 'blocked' ? '⊘' : '▸'}
+                                </span>
+                              )}
+                            </Show>
+                            <span class="dag-child-title">{k.title}</span>
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ol>
+                </section>
               </Show>
 
               <Show when={f().body} fallback={<p class="meta">(no body)</p>}>

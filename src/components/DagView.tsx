@@ -42,6 +42,7 @@ import {
   statusClass,
   isMachineRequested,
   isUrgent,
+  isTerminalStatus,
   neighborhood,
   incidentEdgeKeys,
   type DagNode,
@@ -98,6 +99,16 @@ function NodeCard(props: { id: string }) {
     const f = n()
     return f ? isUrgent(f.meta) : false
   }
+  /** Resolution order (TE-6): open work is either blocked (an open
+   *  depends_on target) or ready/next. Terminal + archived facets carry
+   *  no marker — they're not in the resolution queue. */
+  const depState = (): 'ready' | 'blocked' | null => {
+    const f = n()
+    if (!f) return null
+    const s = f.status.toLowerCase()
+    if (s === 'archived' || isTerminalStatus(s)) return null
+    return store.blocked().has(props.id) ? 'blocked' : 'ready'
+  }
   /** Additive hover highlight: in the hovered neighborhood -> halo.
    *  Everything outside stays at full opacity (no dimming, ever). */
   const halo = (): boolean => {
@@ -114,6 +125,8 @@ function NodeCard(props: { id: string }) {
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
     if (halo()) parts.push('halo')
     if (urgentFlag()) parts.push('urgent')
+    const dep = depState()
+    if (dep) parts.push(`dep-${dep}`)
     return parts.join(' ')
   }
 
@@ -153,6 +166,20 @@ function NodeCard(props: { id: string }) {
       onMouseLeave={() => store.setHoverNode(null)}
     >
       <span class="dag-dot" title={n()?.status ?? ''} />
+      <Show when={depState()}>
+        {(dep) => (
+          <span
+            class={`dag-dep ${dep()}`}
+            title={
+              dep() === 'blocked'
+                ? 'blocked — waiting on open dependencies'
+                : 'ready — dependencies resolved'
+            }
+          >
+            {dep() === 'blocked' ? '⊘' : '▸'}
+          </span>
+        )}
+      </Show>
       <Show when={urgentFlag()}>
         <span class="dag-urgent" title="urgent">
           ⚑
@@ -721,6 +748,31 @@ export function DagView(props: { store: WorkloadStore }) {
     return null
   })
 
+  // ── Root as scope (TE-6) ──────────────────────────────────────────────────
+  // The Workload root presents as the scope housing the work — a container
+  // header the dependency-ordered graph hangs under, not just an invisible
+  // top node. Counts summarize the resolution state of the whole subtree.
+  const scopeTitle = (): string => {
+    const rid = props.store.rootId()
+    return (rid && props.store.node(rid)?.title) || 'Workload'
+  }
+  const scopeStats = createMemo(() => {
+    const idx = props.store.index()
+    const out = { total: 0, ready: 0, blocked: 0, done: 0 }
+    if (!idx) return out
+    const blocked = props.store.blocked()
+    for (const [id, n] of idx.byId) {
+      if (id === idx.rootId) continue
+      const s = n.status.toLowerCase()
+      if (s === 'archived') continue
+      out.total++
+      if (isTerminalStatus(s)) out.done++
+      else if (blocked.has(id)) out.blocked++
+      else out.ready++
+    }
+    return out
+  })
+
   const ctx: DagCtx = {
     store: props.store,
     toggle,
@@ -764,6 +816,14 @@ export function DagView(props: { store: WorkloadStore }) {
         }
       >
         <div class="dag-stage">
+          <header class="dag-scope" data-scope-id={props.store.rootId() ?? ''}>
+            <span class="dag-scope-label">scope</span>
+            <span class="dag-scope-title">{scopeTitle()}</span>
+            <span class="dag-scope-stats">
+              {scopeStats().total} items · {scopeStats().ready} ready ·{' '}
+              {scopeStats().blocked} blocked · {scopeStats().done} done
+            </span>
+          </header>
           <div class="dag-layout-switch" title={layoutMode(mode()).blurb}>
             <span class="dag-layout-label">layout</span>
             <select

@@ -58,9 +58,115 @@ export function isUrgent(meta: Record<string, unknown>): boolean {
   return typeof p === 'string' && p.trim().toLowerCase() === 'urgent'
 }
 
+// ─── Dependency resolution (TE-6) ───────────────────────────────────────────
+// A dependency is SATISFIED when its target reached a terminal status —
+// nothing more will happen to it. done = completed; superseded/canceled =
+// resolved by lifecycle (the work won't block anyone anymore). Archived is
+// NOT terminal: archived subtrees hide, they don't resolve.
+export const TERMINAL_STATUSES = ['done', 'superseded', 'canceled', 'cancelled'] as const
+
+export function isTerminalStatus(status: string): boolean {
+  return (TERMINAL_STATUSES as readonly string[]).includes(status.toLowerCase())
+}
+
+/**
+ * Stable dependency-first topological order (TE-6).
+ *
+ * Reorders `items` so that within the set, every depends_on target renders
+ * before its dependents; ties (same rank) keep the INPUT order — callers
+ * pass createdAt-sorted (or otherwise pre-sorted) lists and that order is
+ * the tiebreak. Edges whose endpoints are not both in the set are ignored
+ * (cross-level deps don't reorder siblings).
+ *
+ * Cycle-safe: when no progress is possible (a depends_on cycle in stored
+ * data), the remaining items — the cycle plus anything downstream of it —
+ * are appended in input order. Never hangs, never drops items.
+ */
+export function topoOrder<T>(
+  items: readonly T[],
+  idOf: (item: T) => string,
+  edges: readonly DagEdge[],
+): T[] {
+  if (items.length < 2) return [...items]
+  const idSet = new Set(items.map(idOf))
+  // id -> its dependency ids WITHIN the set (fromId depends_on toId).
+  const depsOf = new Map<string, Set<string>>()
+  for (const e of edges) {
+    if (e.kind !== 'depends_on' || e.fromId === e.toId) continue
+    if (!idSet.has(e.fromId) || !idSet.has(e.toId)) continue
+    let s = depsOf.get(e.fromId)
+    if (!s) {
+      s = new Set()
+      depsOf.set(e.fromId, s)
+    }
+    s.add(e.toId)
+  }
+  if (depsOf.size === 0) return [...items]
+
+  const out: T[] = []
+  const placed = new Set<string>()
+  const remaining = [...items]
+  while (remaining.length > 0) {
+    // Kahn's, input-order-stable: take the FIRST remaining item whose
+    // in-set dependencies are all placed.
+    let took = false
+    for (let i = 0; i < remaining.length; i++) {
+      const id = idOf(remaining[i]!)
+      const deps = depsOf.get(id)
+      let free = true
+      if (deps) {
+        for (const d of deps) {
+          if (!placed.has(d)) {
+            free = false
+            break
+          }
+        }
+      }
+      if (free) {
+        out.push(remaining[i]!)
+        placed.add(id)
+        remaining.splice(i, 1)
+        took = true
+        break
+      }
+    }
+    if (!took) {
+      // Cycle: fall back to input order for everything left.
+      out.push(...remaining)
+      break
+    }
+  }
+  return out
+}
+
+/**
+ * Ids blocked by at least one OPEN dependency: a depends_on edge whose
+ * target is known and not in a terminal status. Targets outside `byId`
+ * (links out of the loaded subtree) don't block — we can't see their state,
+ * and a false "blocked" is worse than a missing one.
+ */
+export function blockedIds(
+  byId: ReadonlyMap<string, DagNode>,
+  edges: readonly DagEdge[],
+): Set<string> {
+  const out = new Set<string>()
+  for (const e of edges) {
+    if (e.kind !== 'depends_on' || e.fromId === e.toId) continue
+    const target = byId.get(e.toId)
+    if (target && !isTerminalStatus(target.status)) out.add(e.fromId)
+  }
+  return out
+}
+
 // ─── Index building ─────────────────────────────────────────────────────────
 
-export function buildIndex(nodes: readonly DagNode[], rootId: string): DagIndex {
+export function buildIndex(
+  nodes: readonly DagNode[],
+  rootId: string,
+  /** depends_on edges; when provided, siblings order dependency-first
+   *  (TE-6) with the createdAt sort as the in-rank tiebreak. */
+  edges: readonly DagEdge[] = [],
+): DagIndex {
   const byId = new Map<string, DagNode>()
   for (const n of nodes) byId.set(n.id, n)
 
@@ -76,8 +182,14 @@ export function buildIndex(nodes: readonly DagNode[], rootId: string): DagIndex 
     }
     arr.push(n)
   }
-  for (const arr of childrenOf.values()) {
+  for (const [pid, arr] of childrenOf) {
     arr.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+    if (edges.length > 0) {
+      childrenOf.set(
+        pid,
+        topoOrder(arr, (n) => n.id, edges),
+      )
+    }
   }
   return { byId, childrenOf, rootId }
 }
@@ -153,7 +265,8 @@ export interface VisibleEdge {
   upstreamId: string
   /** Downstream facet id — the dependent (edge source of depends_on). */
   downstreamId: string
-  /** Upstream not done -> the dependent is blocked. */
+  /** Upstream not terminal (done/superseded/canceled) -> the dependent is
+   *  blocked. */
   blocking: boolean
 }
 
@@ -177,12 +290,11 @@ export function visibleEdges(
     if (seen.has(key)) continue
     seen.add(key)
     const upstream = index.byId.get(e.toId)
-    const upStatus = upstream?.status.toLowerCase() ?? ''
     out.push({
       key,
       upstreamId: e.toId,
       downstreamId: e.fromId,
-      blocking: upStatus !== 'done',
+      blocking: !isTerminalStatus(upstream?.status ?? ''),
     })
   }
   return out

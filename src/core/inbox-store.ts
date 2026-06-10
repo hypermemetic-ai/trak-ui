@@ -26,6 +26,7 @@ import {
   sortItems,
   filterItems,
   groupItemsUnder,
+  orderByDependency,
   pendingSubtreeOf,
   collectTags,
   isUrgentPriority,
@@ -35,6 +36,7 @@ import {
   type InboxGroup,
   type SortOrder,
 } from './inbox'
+import type { DagEdge } from './dag'
 
 /** Per-row approval lifecycle. */
 export type RowState =
@@ -72,6 +74,9 @@ export interface InboxStoreOptions {
   splitRootId?: Accessor<string | null>
   /** Title lookup for sub-root group ids (epics live in the DAG store). */
   titleOf?: (id: string) => string | undefined
+  /** depends_on edges (the DAG store already loads them) — items inside a
+   *  group order dependency-first (TE-6); absent/empty keeps date order. */
+  edges?: Accessor<readonly DagEdge[]>
 }
 
 export interface InboxStore {
@@ -170,9 +175,18 @@ export function createInboxStore(
 
   const urgentItems = createMemo<PendingItem[]>(() => visibleSplit().urgent)
 
-  const groups = createMemo<InboxGroup[]>(() =>
-    groupItemsUnder(visibleSplit().rest, opts.splitRootId?.() ?? null, opts.titleOf ?? (() => undefined)),
-  )
+  const groups = createMemo<InboxGroup[]>(() => {
+    const gs = groupItemsUnder(
+      visibleSplit().rest,
+      opts.splitRootId?.() ?? null,
+      opts.titleOf ?? (() => undefined),
+    )
+    // Dependency-first inside each group (TE-6); the urgent/date sort is
+    // the in-rank tiebreak. No edges loaded (yet) = date order unchanged.
+    const edges = opts.edges?.() ?? []
+    if (edges.length === 0) return gs
+    return gs.map((g) => ({ ...g, items: orderByDependency(g.items, edges) }))
+  })
 
   const subtreeOf = (id: string): PendingItem[] => pendingSubtreeOf(livePending(), id)
 

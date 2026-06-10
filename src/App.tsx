@@ -282,6 +282,9 @@ export function App() {
             onFacetUpdated: s.applyFacet,
             splitRootId: s.rootId,
             titleOf: (fid) => s.node(fid)?.title,
+            // Dependency-first ordering inside inbox groups (TE-6) rides on
+            // the edge list the DAG store already loads.
+            edges: s.edges,
           })
         : null
     if (typeof window !== 'undefined') {
