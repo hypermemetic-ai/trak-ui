@@ -20,6 +20,7 @@ import MarkdownIt from 'markdown-it'
 // markdown-it-task-lists has no @types shipping in v2; declare via require-shim.
 // @ts-expect-error — no @types package upstream
 import taskLists from 'markdown-it-task-lists'
+import { resolveHighlightLanguage } from './highlight'
 
 type Mermaid = typeof import('mermaid').default
 
@@ -67,8 +68,13 @@ function md(): MarkdownIt {
   m.use(taskLists, { enabled: false, label: true })
 
   // Custom fence rule: mermaid blocks become a placeholder <pre> that the
-  // mermaid runtime will replace in-place after mount. Everything else uses
-  // the default fence renderer.
+  // mermaid runtime will replace in-place after mount; fences in a language
+  // the highlighter knows (TE-13) get a `data-hl` tag that the lazy
+  // highlight.js pass (src/core/highlight.ts) picks up after mount. The
+  // data-hl value is the resolver's CANONICAL name — a closed set — never
+  // the raw info string, so arbitrary fence tags can't smuggle attribute
+  // content. Unknown/untagged fences fall through to the default renderer
+  // and stay plain.
   const defaultFence =
     m.renderer.rules.fence ??
     ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options))
@@ -79,6 +85,10 @@ function md(): MarkdownIt {
       // a pre with that class. The text is HTML-escaped by mermaid itself.
       const code = token.content
       return `<pre class="mermaid">${escapeHtml(code)}</pre>`
+    }
+    const lang = token ? resolveHighlightLanguage(token.info) : null
+    if (token && lang) {
+      return `<pre><code class="language-${lang}" data-hl="${lang}">${escapeHtml(token.content)}</code></pre>`
     }
     return defaultFence(tokens, idx, options, env, self)
   }

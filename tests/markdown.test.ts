@@ -19,9 +19,9 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<td>2</td>')
   })
 
-  test('renders fenced code blocks', () => {
+  test('renders fenced code blocks (known langs tagged for TE-13 highlighting)', () => {
     const html = renderMarkdown('```haskell\nmain :: IO ()\n```')
-    expect(html).toContain('<pre><code class="language-haskell">')
+    expect(html).toContain('<pre><code class="language-haskell" data-hl="haskell">')
   })
 
   test('renders task lists with disabled checkboxes', () => {

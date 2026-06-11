@@ -31,13 +31,48 @@ Raw HTML must be escaped, not injected: <script>alert('xss')</script>
 - [x] mermaid lazy-init
 - [ ] keychain resolver (SELF-8)
 
-## Code block
+## Code blocks (TE-13: highlighted langs, plus untagged/unknown stay plain)
 
 \`\`\`haskell
 validateIRCache :: IRCacheManifest -> IO CacheStatus
 validateIRCache manifest = do
   freshSchemaHash <- fetchSchemaFromBackend
   pure CacheHit
+\`\`\`
+
+\`\`\`rust
+/// Three-way merge with conflict detection.
+pub fn merge(base: &str, ours: &str) -> Result<String, MergeError> {
+    let hash = blake3::hash(base.as_bytes());
+    Ok(format!("{hash}: {}", ours.len()))
+}
+\`\`\`
+
+\`\`\`typescript
+export function resolve(info: string): string | null {
+  const word = info.trim().toLowerCase()
+  return word === 'rust' ? 'rust' : null // closed set
+}
+\`\`\`
+
+\`\`\`json
+{ "plugins": { "default": { "irHash": "abc123", "cached": true } } }
+\`\`\`
+
+\`\`\`bash
+synapse-cc typescript substrate -o /tmp/client && echo "done"
+\`\`\`
+
+Untagged fence — must stay plain (no token spans):
+
+\`\`\`
+plain text fence: <not> highlighted, &amp; untouched
+\`\`\`
+
+Unknown language — must stay plain too:
+
+\`\`\`brainfuck
+++++++++[>++++[>++>+++<<-]<-]
 \`\`\`
 
 ## Mermaid — valid

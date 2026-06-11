@@ -1,5 +1,6 @@
 import { createEffect } from 'solid-js'
 import { renderMarkdown, renderMermaidIn } from '@core/markdown'
+import { highlightCodeIn } from '@core/highlight'
 
 export interface MarkdownBodyProps {
   source: string
@@ -11,7 +12,9 @@ export interface MarkdownBodyProps {
  * Renders a facet body as Linear-style markdown. The HTML comes from
  * markdown-it with `html: false` (raw HTML in bodies is escaped, never
  * injected); ```mermaid fences are upgraded to inline SVG after mount,
- * falling back to a plain code block per-diagram on parse error.
+ * falling back to a plain code block per-diagram on parse error. Fences in
+ * a known language are syntax-highlighted after mount by a lazy-loaded
+ * highlight.js pass (TE-13); unknown/untagged fences stay plain.
  */
 export function MarkdownBody(props: MarkdownBodyProps) {
   let ref: HTMLDivElement | undefined
@@ -21,6 +24,7 @@ export function MarkdownBody(props: MarkdownBodyProps) {
     if (!ref) return
     ref.innerHTML = html
     void renderMermaidIn(ref)
+    void highlightCodeIn(ref)
   })
 
   // Delegated click handler for UUID facet links — we have no router, so
