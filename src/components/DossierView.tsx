@@ -43,6 +43,8 @@ import {
   type ScopeDagEdge,
   type ScopeDagLayout,
 } from '@core/dossier'
+import { layoutSubtreeDag } from '@core/subtree-dag'
+import { dagDepth, setDagDepth } from '@core/dag-depth'
 import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
@@ -140,13 +142,67 @@ function ScopeDagSvg(props: {
           )}
         </For>
       </defs>
+      {/* containment hulls under everything (TE-12 All view) — outermost
+          first, so nested hulls paint on top of their parents */}
+      <For each={props.layout.hulls ?? []}>
+        {(h) => (
+          <g
+            class={`dossier-hull ${hotNodes().has(h.id) ? 'hl' : ''}`}
+            data-hull-id={h.id}
+            data-hull-depth={h.depth}
+          >
+            <rect
+              class="dossier-hull-rect"
+              x={h.x}
+              y={h.y}
+              width={h.w}
+              height={h.h}
+              rx="10"
+              fill={
+                h.depth % 2 === 0 ? 'rgba(122,134,154,0.07)' : 'rgba(122,134,154,0.045)'
+              }
+              stroke="rgba(122,134,154,0.32)"
+              stroke-width="1"
+            />
+            <g
+              class="dossier-hull-head"
+              onMouseEnter={() => setHoverId(h.id)}
+              onMouseLeave={() => setHoverId(null)}
+              onClick={() => props.onOpen(h.id)}
+            >
+              <title>
+                {props.store.node(h.id)?.title ?? h.label} — open this scope's dossier
+              </title>
+              <rect x={h.x} y={h.y} width={h.w} height="20" rx="10" fill="transparent" />
+              <circle
+                cx={h.x + 12}
+                cy={h.y + 11}
+                r="3.5"
+                fill={statusHex(props.store.node(h.id)?.status ?? '')}
+              />
+              <text
+                class="dossier-hull-label"
+                x={h.x + 21}
+                y={h.y + 15}
+                font-size="10"
+                font-weight="700"
+                letter-spacing=".05em"
+              >
+                {h.label}
+              </text>
+            </g>
+          </g>
+        )}
+      </For>
       {/* edges under the nodes */}
       <For each={props.layout.edges}>
         {(e: ScopeDagEdge) => {
           const k = edgeKind(e.kind)
           return (
             <g
-              class={`dossier-edge ${hotEdges().has(e.key) ? 'hl' : ''}`}
+              class={`dossier-edge ${e.cross ? 'cross' : ''} ${
+                hotEdges().has(e.key) ? 'hl' : ''
+              }`}
               data-edge-from={e.fromId}
               data-edge-to={e.toId}
               data-edge-kind={e.kind}
@@ -230,9 +286,9 @@ function ScopeDagSvg(props: {
                 {(line, i) => (
                   <text
                     x={nd.x + nd.w / 2}
-                    y={nd.y + 17 + i() * 14}
+                    y={nd.y + (nd.depth ? 15 : 17) + i() * (nd.depth ? 13 : 14)}
                     text-anchor="middle"
-                    font-size="11"
+                    font-size={nd.depth ? '10' : '11'}
                     font-weight="600"
                     fill="#111"
                   >
@@ -244,7 +300,7 @@ function ScopeDagSvg(props: {
                 x={nd.x + nd.w / 2}
                 y={nd.y + nd.h - 7}
                 text-anchor="middle"
-                font-size="8.5"
+                font-size={nd.depth ? '7.5' : '8.5'}
                 fill="#3d4450"
                 letter-spacing=".05em"
               >
@@ -434,6 +490,36 @@ export function DossierView(props: {
 
   // ── Embedded Execution DAG (dagre over the scope's children) ─────────────
   const dagLayout = createMemo(() => layoutScopeDag(kids(), props.store.edges()))
+
+  // ── TE-12: depth control — Direct (default) | All (to the leaves) ────────
+  // The choice is session-local (module singleton + sessionStorage), never
+  // in the URL. The All layout nests soft hulls per parent scope.
+  const deepLayout = createMemo(() => {
+    if (dagDepth() !== 'all') return null
+    const id = docId()
+    const idx = props.store.index()
+    if (!id || !idx) return null
+    return layoutSubtreeDag(idx, id, props.store.edges(), props.store.showArchived())
+  })
+  const activeDagLayout = createMemo(() =>
+    dagDepth() === 'all' ? deepLayout() : dagLayout(),
+  )
+  /** All needs the WHOLE subtree. Roots load as whole-subtree greps, so a
+   *  facet present in the union map already has its deep tree; the only gap
+   *  is the lone `fetched` fallback while its containing root is still
+   *  loading (TE-11 deep links). */
+  const deepPending = (): boolean => {
+    if (dagDepth() !== 'all') return false
+    const id = docId()
+    return !!id && !props.store.node(id)
+  }
+  // Switching to All while only the lone facet is here: (re)trigger the
+  // containing-root load — the layout upgrades in place when it lands.
+  createEffect(() => {
+    if (!deepPending()) return
+    const id = docId()
+    if (id) void props.store.ensureDossierContext(id)
+  })
 
   // ── Context (TE-10): the PARENT's execution DAG, you-are-here ────────────
   const ctx = createMemo(() => {
@@ -989,10 +1075,49 @@ export function DossierView(props: {
                 <section id="dossier-sec-dag" class="dossier-section">
                   <div class="dossier-sec-head">
                     Execution DAG
-                    <span class="hint">direct children &amp; their interdependencies</span>
+                    <span class="hint">
+                      {dagDepth() === 'all'
+                        ? 'the full subtree, to the leaves — hulls trace containment'
+                        : 'direct children & their interdependencies'}
+                    </span>
+                    {/* TE-12 depth control: Direct (default) | All */}
+                    <div
+                      class="dossier-depth-toggle"
+                      role="group"
+                      aria-label="Execution DAG depth"
+                    >
+                      <button
+                        type="button"
+                        data-depth="direct"
+                        class={dagDepth() === 'direct' ? 'on' : ''}
+                        aria-pressed={dagDepth() === 'direct'}
+                        title="direct children only (the default)"
+                        onClick={() => setDagDepth('direct')}
+                      >
+                        Direct
+                      </button>
+                      <button
+                        type="button"
+                        data-depth="all"
+                        class={dagDepth() === 'all' ? 'on' : ''}
+                        aria-pressed={dagDepth() === 'all'}
+                        title="the full subtree, down to the leaves"
+                        onClick={() => setDagDepth('all')}
+                      >
+                        All
+                      </button>
+                    </div>
                   </div>
                   <Show
-                    when={dagLayout()}
+                    when={!deepPending()}
+                    fallback={
+                      <p class="dossier-empty dossier-deep-loading">
+                        loading the full subtree…
+                      </p>
+                    }
+                  >
+                  <Show
+                    when={activeDagLayout()}
                     fallback={
                       <p class="dossier-empty">Leaf node — no sub-issues to lay out.</p>
                     }
@@ -1053,12 +1178,19 @@ export function DossierView(props: {
                             </svg>{' '}
                             duplicates
                           </span>
+                          <Show when={dagDepth() === 'all'}>
+                            <span>
+                              <span class="dossier-hull-key" /> containment hull — its
+                              title opens that scope
+                            </span>
+                          </Show>
                           <span class="dossier-legend-hint">
                             hover a node to trace its edges · click to open
                           </span>
                         </div>
                       </>
                     )}
+                  </Show>
                   </Show>
                 </section>
 

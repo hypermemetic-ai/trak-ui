@@ -217,6 +217,9 @@ export interface ScopeDagNode {
   h: number
   /** Wrapped label lines (codeOf, ≤3 lines). */
   lines: string[]
+  /** Nesting depth in the All view (TE-12): 0 = a direct child of the scope.
+   *  Absent/0 renders full-size; deeper nodes render a step smaller. */
+  depth?: number
 }
 
 export interface ScopeDagEdge {
@@ -228,6 +231,22 @@ export interface ScopeDagEdge {
   /** Center of the edge label, when dagre placed one. */
   labelX: number | null
   labelY: number | null
+  /** TE-12 All view: a cross-cohort overlay edge (rendered muted). */
+  cross?: boolean
+}
+
+/** TE-12 All view: an internal scope rendered as a soft containment hull —
+ *  a rounded group rect with a clickable header strip. */
+export interface ScopeDagHull {
+  id: string
+  /** Top-left corner. */
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Nesting depth (0 = a direct child of the dossier's scope). */
+  depth: number
+  label: string
 }
 
 export interface ScopeDagLayout {
@@ -235,6 +254,8 @@ export interface ScopeDagLayout {
   height: number
   nodes: ScopeDagNode[]
   edges: ScopeDagEdge[]
+  /** TE-12 All view only: containment hulls, outermost first (paint order). */
+  hulls?: ScopeDagHull[]
 }
 
 /**

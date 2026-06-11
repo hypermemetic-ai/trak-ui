@@ -2050,6 +2050,71 @@ svg.hovering .dossier-gnode:not(.hl):not(:hover) { opacity: 0.3; }
 .dossier-dag-legend svg { vertical-align: middle; }
 .dossier-legend-hint { margin-left: auto; }
 
+/* ── TE-12: Execution DAG depth control (Direct | All) + subtree hulls ── */
+.dossier-depth-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  border: 1px solid #2a3142;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.dossier-depth-toggle button {
+  background: none;
+  border: none;
+  color: #8a93a6;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 3px 11px;
+  cursor: pointer;
+}
+.dossier-depth-toggle button + button { border-left: 1px solid #2a3142; }
+.dossier-depth-toggle button:hover { color: #d4dae6; }
+.dossier-depth-toggle button.on { background: #1f2735; color: #e6e9f0; }
+
+/* soft containment hulls (the All view's grouping) */
+.dossier-hull-rect { transition: stroke 0.12s; }
+.dossier-hull-head { cursor: pointer; }
+.dossier-hull-label { fill: #9aa4b8; }
+.dossier-hull-head:hover .dossier-hull-label { fill: #e6e9f0; }
+.dossier-hull text { pointer-events: none; }
+.dossier-hull-head rect { pointer-events: all; }
+/* hover tracing: hulls fade like nodes, lit ones stay */
+svg.hovering .dossier-hull:not(.hl) { opacity: 0.45; }
+svg.hovering .dossier-hull.hl .dossier-hull-rect {
+  stroke: rgba(160, 172, 194, 0.7);
+}
+
+/* cross-cohort overlay edges render muted until traced */
+.dossier-edge.cross path.line { opacity: 0.45; }
+svg.hovering .dossier-edge.cross.hl path.line { opacity: 1; }
+
+/* legend key for hulls */
+.dossier-hull-key {
+  display: inline-block;
+  width: 14px;
+  height: 9px;
+  border: 1px solid rgba(122, 134, 154, 0.55);
+  background: rgba(122, 134, 154, 0.12);
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+/* the All view waiting on a lazy root load (TE-11 machinery) */
+.dossier-deep-loading {
+  animation: dossier-deep-pulse 1.4s ease-in-out infinite;
+}
+@keyframes dossier-deep-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dossier-deep-loading { animation: none; }
+}
+
 /* ── Context section (TE-10): the parent's DAG, you-are-here ─────────── */
 
 /* the parent's title above the context DAG — clicking ascends */
