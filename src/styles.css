@@ -2644,3 +2644,25 @@ svg.hovering .dossier-gnode.dossier-you-are-here:not(.hl):not(:hover) { opacity:
   color: #5b6475;
 }
 .search-footer-reach { margin-left: auto; }
+
+/* ── Per-root refresh affordance (TE-15) ───────────────────────────────── */
+
+.dossier-nav-refresh {
+  background: transparent;
+  border: none;
+  color: #5b6475;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.dossier-nav-refresh:hover:not(:disabled) { color: #c9d1d9; background: #1f2430; }
+.dossier-nav-refresh.busy {
+  animation: dossier-nav-refresh-spin 0.9s linear infinite;
+  color: #58a6ff;
+}
+@keyframes dossier-nav-refresh-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

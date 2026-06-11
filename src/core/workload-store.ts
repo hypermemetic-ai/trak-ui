@@ -28,8 +28,12 @@
 //     append their nodes' edges to the union list.
 //   * note counts via discuss.list(id, limit=1) — comment_list carries
 //     `total` — fetched lazily for nodes the user can currently see.
-//   * No polling: a manual refresh re-runs root discovery + the bulk load
-//     for every root that was already loaded.
+//   * No polling, and the wire pushes NOTHING on facet creation (TE-15
+//     diagnosis in core/freshness.ts): the global refresh re-runs root
+//     discovery + the bulk load for every loaded root; per-root freshness
+//     rides on a staleness clock — expanding/visiting a loaded root older
+//     than ROOT_STALE_MS refetches just that root in the background, and
+//     the navigator carries a per-root ↻.
 //
 // URL sync: hydrates from window.location on construction, writes back via
 // pushState (open-set changes = navigation) / replaceState (sel, hid, arch, z); a
@@ -66,6 +70,7 @@ import {
   type RelatesEdge,
 } from './dag'
 import { liveRoots, pickWorkloadRootId, orderRoots, type RootSummary } from './roots'
+import { isStale, mergeRootSubtree } from './freshness'
 import {
   parseLocation,
   serializeState,
@@ -98,8 +103,17 @@ export interface WorkloadStore {
   loadedRoots: Accessor<Set<string>>
   /** Roots with a subtree fetch in flight. */
   loadingRoots: Accessor<Set<string>>
-  /** Load a root's subtree on first use (idempotent; concurrent-safe). */
+  /** Load a root's subtree on first use (idempotent; concurrent-safe).
+   *  TE-15: an already-loaded root older than ROOT_STALE_MS refetches in
+   *  the background (the wire pushes nothing on facet creation — see
+   *  core/freshness.ts — so expand/visit is the freshness trigger). */
   ensureRoot: (rootId: string) => Promise<void>
+  /** Refetch one loaded root's subtree NOW (the per-root ↻ affordance):
+   *  creations/updates merge in, server-side deletions drop out. */
+  refreshRoot: (rootId: string) => Promise<void>
+  /** TEST HOOK: age a root's freshness clock so suites can exercise the
+   *  staleness path without waiting out the TTL. */
+  markRootStale: (rootId: string) => void
   /** Deep-link support: resolve an unknown facet's containing root (walking
    *  parent ids over RPC) and load that root's subtree. */
   ensureDossierContext: (id: string) => Promise<void>
@@ -392,9 +406,17 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   // exactly one grep (not slower), and the Portfolio's 66 entries / the spec
   // registry's docs cost nothing until first visited.
   const inFlightRoots = new Map<string, Promise<void>>()
+  // TE-15 freshness clock: when each loaded root's subtree last landed.
+  const rootLoadedAt = new Map<string, number>()
 
   const ensureRoot = (rid: string): Promise<void> => {
-    if (untrack(loadedRoots).has(rid)) return Promise.resolve()
+    if (untrack(loadedRoots).has(rid)) {
+      // TE-15 fallback freshness: the wire pushes nothing on facet creation
+      // (core/freshness.ts has the diagnosis), so expanding/visiting a root
+      // whose subtree is older than the TTL refetches it in the background.
+      if (isStale(rootLoadedAt.get(rid), Date.now())) void refreshRoot(rid)
+      return Promise.resolve()
+    }
     const existing = inFlightRoots.get(rid)
     if (existing) return existing
     const p = (async () => {
@@ -408,6 +430,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
           return next
         })
         setLoadedRoots((prev) => new Set(prev).add(rid))
+        rootLoadedAt.set(rid, Date.now())
         // Edges for the new subtree land in the background, appended.
         void loadEdgesFor([...m.keys()], 'append')
       } catch (err) {
@@ -425,6 +448,49 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     })()
     inFlightRoots.set(rid, p)
     return p
+  }
+
+  /** Refetch ONE loaded root's subtree (TE-15): the staleness path and the
+   *  navigator's per-root ↻ both land here. Creations/updates merge into
+   *  the union map, server-side deletions drop out (mergeRootSubtree);
+   *  edges load only for ids we didn't know — link changes on existing
+   *  facets stay the global refresh's job (RPC budget: one grep, not one
+   *  links() per subtree node, on every stale expand). */
+  const refreshRoot = (rid: string): Promise<void> => {
+    if (!untrack(loadedRoots).has(rid)) return ensureRoot(rid)
+    const existing = inFlightRoots.get(rid)
+    if (existing) return existing
+    const p = (async () => {
+      setLoadingRoots((s) => new Set(s).add(rid))
+      try {
+        const m = await fetchSubtree(rid)
+        // A successful subtree grep always contains the root itself — empty
+        // means the stream died. Keep the loaded tree.
+        if (m.size === 0) return
+        const newIds = [...m.keys()].filter((k) => !untrack(facets).has(k))
+        setFacets((prev) => mergeRootSubtree(prev, rid, m))
+        rootLoadedAt.set(rid, Date.now())
+        // Deleted facets may have been open/selected — prune.
+        pruneOpenNow()
+        if (newIds.length > 0) void loadEdgesFor(newIds, 'append')
+      } catch (err) {
+        // Non-fatal: the tree the user sees stays; the next trigger retries.
+        console.error('[trak/store] root refresh failed:', rid, err)
+      } finally {
+        setLoadingRoots((s) => {
+          const n = new Set(s)
+          n.delete(rid)
+          return n
+        })
+        inFlightRoots.delete(rid)
+      }
+    })()
+    inFlightRoots.set(rid, p)
+    return p
+  }
+
+  const markRootStale = (rid: string): void => {
+    rootLoadedAt.set(rid, 0)
   }
 
   let refreshSeq = 0
@@ -462,6 +528,8 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       }
       setFacets(next)
       setLoadedRoots(new Set(want))
+      const now = Date.now()
+      for (const rid of want) rootLoadedAt.set(rid, now)
       setRootState('ready')
       // Drop open/selected entries that no longer resolve.
       pruneOpenNow()
@@ -725,6 +793,13 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       setView('dossier')
       setDoc(id && id !== untrack(rootId) ? id : null)
     })
+    // TE-15: a dossier visit is a freshness trigger — if the facet's root
+    // is loaded but stale, refetch it in the background. Unknown ids skip
+    // (the deep-link path loads their root fresh anyway).
+    const owner = id ? rootOf(id) : untrack(rootId)
+    if (owner && untrack(loadedRoots).has(owner) && isStale(rootLoadedAt.get(owner), Date.now())) {
+      void refreshRoot(owner)
+    }
   }
 
   // ── Lookups ──────────────────────────────────────────────────────────────
@@ -790,6 +865,8 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     loadedRoots,
     loadingRoots,
     ensureRoot,
+    refreshRoot,
+    markRootStale,
     ensureDossierContext,
     dagRoot: dagRootRaw,
     dagRootId,

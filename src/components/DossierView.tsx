@@ -745,6 +745,23 @@ export function DossierView(props: {
                     {codeOf(r.title)}
                   </button>
                   <span class="dossier-nav-count">{rootCount(r)}</span>
+                  {/* TE-15: per-root refresh — the wire pushes nothing on
+                      facet creation, so this (and the staleness clock) is
+                      how new facets reach a live session. */}
+                  <Show when={props.store.loadedRoots().has(r.id)}>
+                    <button
+                      type="button"
+                      class={`dossier-nav-refresh ${
+                        props.store.loadingRoots().has(r.id) ? 'busy' : ''
+                      }`}
+                      title={`refresh ${r.title}`}
+                      aria-label={`refresh ${r.title}`}
+                      disabled={props.store.loadingRoots().has(r.id)}
+                      onClick={() => void props.store.refreshRoot(r.id)}
+                    >
+                      ↻
+                    </button>
+                  </Show>
                 </div>
                 <Show when={navExpanded(r.id)}>
                   <div class="dossier-nav-items">
