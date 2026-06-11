@@ -14,13 +14,21 @@ body {
   background: #0d1117;
   color: #c9d1d9;
   font: 14px system-ui, -apple-system, sans-serif;
+  /* TE-18 frame containment: the WINDOW is never a scroll container.
+     `clip` (unlike `hidden`) cannot be scrolled even programmatically —
+     scrollIntoView/scrollTo can no longer drag the shell sideways. The
+     `hidden` line is the fallback for engines without `clip`. */
   overflow: hidden;
+  overflow: clip;
 }
 
 .app {
   height: 100vh;
   display: flex;
   flex-direction: column;
+  /* TE-18: the shell clips; only designated panes inside it scroll. */
+  overflow: hidden;
+  overflow: clip;
 }
 
 .app-header {
@@ -304,6 +312,8 @@ body {
   flex: 1;
   display: flex;
   min-height: 0;
+  /* TE-18: flex min-sizing — the canvas pane scrolls, the shell never. */
+  min-width: 0;
 }
 
 .dag-status {
@@ -1307,6 +1317,8 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   flex: 1;
   display: flex;
   min-height: 0;
+  /* TE-18: flex min-sizing — never wider than the shell. */
+  min-width: 0;
 }
 
 /* ─── Approval inbox (resurrected from the approval-inbox epic) ──────────── */
@@ -1314,7 +1326,9 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 .inbox-view {
   flex: 1;
   min-width: 0;
+  /* TE-18: vertical-only pane — row bodies handle their own width. */
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -1769,12 +1783,15 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   flex: 1;
   display: flex;
   min-height: 0;
+  /* TE-18: flex min-sizing — never wider than the shell. */
+  min-width: 0;
 }
 
 .dossier {
   flex: 1;
   display: flex;
   min-height: 0;
+  min-width: 0;
 }
 
 .dossier-dot {
@@ -1905,8 +1922,14 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 /* ── document ── */
 .dossier-main {
   flex: 1;
+  /* TE-18: the ONE scroll container on this route — vertical only. Wide
+     content (pre, tables, the DAG panels) scrolls inside its own element;
+     min-width 0 lets the pane shrink with the window instead of pushing
+     the shell into horizontal overflow. */
   overflow-y: auto;
+  overflow-x: hidden;
   min-height: 0;
+  min-width: 0;
   scroll-behavior: smooth;
 }
 .dossier-doc {
