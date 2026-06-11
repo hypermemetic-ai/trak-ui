@@ -1696,6 +1696,100 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
 }
 .inbox-retry:hover:not(:disabled) { border-color: #f85149; }
 
+/* ─── Inbox row comments (TE-19): inline discuss thread + composer ─────── */
+.inbox-comment-toggle {
+  padding: 3px 10px;
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.inbox-comment-toggle:hover { opacity: 1; background: #21262d; color: #c9d1d9; }
+.inbox-comment-toggle.on {
+  border-color: #58a6ff;
+  color: #58a6ff;
+  opacity: 1;
+}
+
+.inbox-row-comments {
+  padding: 10px 16px 12px;
+  border-top: 1px solid #21262d;
+  background: #11151c;
+}
+
+.inbox-comments-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.inbox-comments-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+}
+.inbox-comments-more {
+  font-size: 11px;
+  color: #5b6475;
+}
+.inbox-comments-dossier {
+  margin-left: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  color: #58a6ff;
+  cursor: pointer;
+}
+.inbox-comments-dossier:hover { text-decoration: underline; }
+
+.inbox-row-comments .dag-note-list {
+  margin: 0 0 10px;
+  padding: 0;
+}
+
+.inbox-comment-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+.inbox-comment-compose textarea {
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 10px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  color: #c9d1d9;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.inbox-comment-compose textarea:focus {
+  outline: none;
+  border-color: #58a6ff;
+}
+.inbox-comment-post {
+  padding: 4px 14px;
+  background: #238636;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.inbox-comment-post:hover:not(:disabled) { background: #2ea043; }
+.inbox-comment-post:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .inbox-row-body {
   padding: 10px 16px 14px 28px;
   border-top: 1px dashed #21262d;

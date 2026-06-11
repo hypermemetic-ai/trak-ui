@@ -511,7 +511,7 @@ export function App() {
           </Match>
           <Match when={store()!.view() === 'inbox'}>
             <main class="inbox-main">
-              <InboxView inbox={inbox()!} store={store()!} />
+              <InboxView inbox={inbox()!} store={store()!} conn={conn()!} />
             </main>
           </Match>
           <Match when={store()!.view() === 'dossier'}>

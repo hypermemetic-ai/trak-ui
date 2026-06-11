@@ -50,6 +50,7 @@ import {
 } from '@core/dossier'
 import { layoutSubtreeDag } from '@core/subtree-dag'
 import { dagDepth, setDagDepth } from '@core/dag-depth'
+import { pendingSectionJump, clearSectionJump } from '@core/section-jump'
 import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
@@ -696,6 +697,16 @@ export function DossierView(props: {
   const scrollToSection = (sectionId: string): void => {
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+
+  // TE-19: a surface that navigated here asked for a section (the inbox
+  // row's "full thread" link → Notes). Consume the one-shot request once
+  // the document has rendered; rAF defers past the scroll-reset effect.
+  createEffect(() => {
+    const sec = pendingSectionJump()
+    if (!sec || !facet()) return
+    clearSectionJump()
+    requestAnimationFrame(() => scrollToSection(sec))
+  })
 
   // ── Navigator (every non-archived root → its scopes; TE-11) ──────────────
   // Per-root expansion overrides; the default is Workload-open, others

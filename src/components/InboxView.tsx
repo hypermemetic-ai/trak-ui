@@ -17,15 +17,20 @@
 import { For, Show, createSignal, createMemo, createEffect, onMount, onCleanup } from 'solid-js'
 import type { InboxStore } from '@core/inbox-store'
 import type { WorkloadStore } from '@core/workload-store'
+import type { TrakConnection } from '@core/connection'
 import type { PendingItem, InboxGroup } from '@core/inbox'
+import type { Comment } from '../lib/trak/refs/types'
 import { shortId, shortDate, isUrgentPriority } from '@core/inbox'
 import { dagLens } from '@core/lens'
+import { requestSectionJump } from '@core/section-jump'
 import { LensBar } from './LensBar'
 import { MarkdownBody } from './MarkdownBody'
+import { createDiscussThread } from './NotesThread'
 
 export interface InboxViewProps {
   inbox: InboxStore
   store: WorkloadStore
+  conn: TrakConnection
 }
 
 export function InboxView(props: InboxViewProps) {
@@ -38,8 +43,23 @@ export function InboxView(props: InboxViewProps) {
   const [confirming, setConfirming] = createSignal<string | null>(null)
   // Row whose body is expanded inline.
   const [openBody, setOpenBody] = createSignal<string | null>(null)
+  // Row whose comment thread/composer is expanded inline (TE-19).
+  const [openComments, setOpenComments] = createSignal<string | null>(null)
   // Keyboard row cursor (facet id).
   const [cursor, setCursor] = createSignal<string | null>(null)
+
+  /** Open the composer on a row and put the caret in it (the `c` key and
+   *  the 💬 affordance share this). */
+  const openComposer = (id: string): void => {
+    setOpenComments(id)
+    queueMicrotask(() => {
+      document
+        .querySelector<HTMLTextAreaElement>(
+          `.inbox-row[data-facet-id="${id}"] .inbox-comment-compose textarea`,
+        )
+        ?.focus()
+    })
+  }
 
   const toggleGroup = (id: string): void => {
     setExpanded((prev) => {
@@ -185,8 +205,20 @@ export function InboxView(props: InboxViewProps) {
         }
         break
       }
+      case 'c': {
+        // TE-19: open the comment composer on the cursor row.
+        const id = cursor()
+        if (id) {
+          e.preventDefault()
+          openComposer(id)
+        }
+        break
+      }
       case 'Escape':
-        if (openBody()) {
+        if (openComments()) {
+          e.preventDefault()
+          setOpenComments(null)
+        } else if (openBody()) {
           e.preventDefault()
           setOpenBody(null)
         }
@@ -277,6 +309,115 @@ export function InboxView(props: InboxViewProps) {
     )
   }
 
+  /** TE-19: per-row discuss thread — the SAME machinery the dossier Notes
+   *  section runs (createDiscussThread → store.addNote → discuss.comment),
+   *  not a fork. Mounted only while the row's comments are expanded, so
+   *  the thread loads on open. Preview = the latest few + count; the full
+   *  thread is one click away in the dossier's Notes section. */
+  const RowComments = (item: PendingItem) => {
+    const thread = createDiscussThread(store, props.conn, () => item.id)
+    const [draft, setDraft] = createSignal('')
+    const PREVIEW = 3
+    const preview = (): Comment[] => (thread.notes() ?? []).slice(-PREVIEW)
+
+    const submit = (): void => {
+      void thread.post(draft(), () => setDraft(''))
+    }
+
+    const openThreadInDossier = (): void => {
+      requestSectionJump('dossier-sec-notes')
+      store.openDossier(item.id)
+    }
+
+    const fmtTime = (iso: string): string => {
+      const d = new Date(iso)
+      return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
+    }
+
+    return (
+      <div class="inbox-row-comments" data-comments-for={item.id}>
+        <div class="inbox-comments-head">
+          <span class="inbox-comments-count">
+            {thread.notes() === null
+              ? 'loading comments…'
+              : `${thread.count()} comment${thread.count() === 1 ? '' : 's'}`}
+          </span>
+          <Show when={thread.count() > PREVIEW}>
+            <span class="inbox-comments-more">showing latest {PREVIEW}</span>
+          </Show>
+          <button
+            type="button"
+            class="inbox-comments-dossier"
+            title="open the dossier at its Notes section"
+            onClick={openThreadInDossier}
+          >
+            full thread in dossier →
+          </button>
+        </div>
+        <Show when={preview().length > 0}>
+          <ul class="dag-note-list">
+            <For each={preview()}>
+              {(c) => (
+                <li class="dag-note">
+                  <div class="dag-note-head">
+                    <span class="dag-note-author">{c.authorName ?? c.author}</span>
+                    <span class="dag-note-time">{fmtTime(c.createdAt)}</span>
+                  </div>
+                  <MarkdownBody source={c.body} />
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        {/* Failures surface like every other inbox write: an error band
+            with retry, plus the writeDenied hint disabling the post. */}
+        <Show when={thread.error()}>
+          <div class="inbox-row-error">
+            {thread.error()}
+            <button
+              type="button"
+              class="inbox-retry"
+              disabled={!!inbox.writeDenied()}
+              title={writeHint()}
+              onClick={submit}
+            >
+              retry
+            </button>
+          </div>
+        </Show>
+        <div class="inbox-comment-compose">
+          <textarea
+            placeholder="comment on this facet (markdown ok)…"
+            value={draft()}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setOpenComments(null)
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault()
+                submit()
+              }
+            }}
+            disabled={thread.posting()}
+          />
+          <button
+            type="button"
+            class="inbox-comment-post"
+            disabled={
+              thread.posting() || draft().trim().length === 0 || !!inbox.writeDenied()
+            }
+            title={writeHint() ?? 'post to this facet’s discuss thread (⌘↵)'}
+            onClick={submit}
+          >
+            {thread.posting() ? 'posting…' : 'post comment'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   const Row = (item: PendingItem) => {
     const state = () => inbox.rowState(item.id)
     const urgent = isUrgentPriority(item.priority)
@@ -315,6 +456,28 @@ export function InboxView(props: InboxViewProps) {
             }}
           >
             open in DAG →
+          </button>
+          {/* TE-19: reply from the row — toggles the inline thread +
+              composer below (same discuss write path as the dossier). */}
+          <button
+            type="button"
+            class={`inbox-comment-toggle ${openComments() === item.id ? 'on' : ''}`}
+            title={
+              openComments() === item.id
+                ? 'close the comment thread'
+                : 'comment on this facet (c)'
+            }
+            onClick={(ev) => {
+              ev.stopPropagation()
+              if (openComments() === item.id) {
+                setOpenComments(null)
+              } else {
+                setCursor(item.id)
+                openComposer(item.id)
+              }
+            }}
+          >
+            💬 comment
           </button>
           {/* Urgent promote/clear toggle (TE-5). Marking pins the row into
               the URGENT section at the top; clearing returns it to its
@@ -395,6 +558,7 @@ export function InboxView(props: InboxViewProps) {
             </Show>
           </div>
         </Show>
+        <Show when={openComments() === item.id}>{RowComments(item)}</Show>
       </div>
     )
   }
@@ -508,7 +672,8 @@ export function InboxView(props: InboxViewProps) {
 
       <footer class="kbd-hints">
         <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>enter</kbd> body · <kbd>a</kbd> approve ·{' '}
-        <kbd>u</kbd> urgent · <kbd>esc</kbd> close
+        <kbd>u</kbd> urgent · <kbd>c</kbd> comment · <kbd>⌘↵</kbd> post ·{' '}
+        <kbd>esc</kbd> close
       </footer>
     </div>
   )
