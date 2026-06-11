@@ -22,8 +22,10 @@ import {
   isUrgent,
   isTerminalStatus,
   childCount,
+  subtreeIds,
   type DagNode,
 } from '@core/dag'
+import { EDGE_STALE_MS } from '@core/edge-coverage'
 import {
   STATUS_GROUPS,
   STATUS_GROUP_IDS,
@@ -534,6 +536,39 @@ export function DossierView(props: {
   const ctxLayout = createMemo(() => {
     const c = ctx()
     return c ? layoutScopeDag(c.siblings, props.store.edges()) : null
+  })
+
+  // ── TE-17: GUARANTEE the edges this dossier's DAG sections lay out ───────
+  // The focused cohort: this facet, its children (Execution DAG), its
+  // context siblings + parent (TE-10), and — in the All view — the whole
+  // subtree. ensureEdges is coverage-tracked: fresh ids cost zero RPC; a
+  // cohort whose links were wired AFTER its facets were first seen heals
+  // on the TTL. When edges land, every layout memo re-runs reactively.
+  const cohortIds = createMemo<string[]>(() => {
+    const id = docId()
+    if (!id) return []
+    const ids = new Set<string>([id])
+    for (const k of kids()) ids.add(k.id)
+    const c = ctx()
+    if (c) {
+      ids.add(c.parent.id)
+      for (const s of c.siblings) ids.add(s.id)
+    }
+    if (dagDepth() === 'all') {
+      const idx = props.store.index()
+      if (idx) for (const sid of subtreeIds(idx, id)) ids.add(sid)
+    }
+    return [...ids]
+  })
+  createEffect(() => {
+    const ids = cohortIds()
+    if (ids.length > 0) void props.store.ensureEdges(ids, EDGE_STALE_MS)
+  })
+  /** Any of THIS dossier's cohort still fetching links → loading state. */
+  const depsLoading = createMemo<boolean>(() => {
+    const pending = props.store.edgePending()
+    if (pending.size === 0) return false
+    return cohortIds().some((id) => pending.has(id))
   })
 
   // ── Dependencies prose (this node's own edges, every kind) ───────────────
@@ -1049,6 +1084,9 @@ export function DossierView(props: {
                       <span class="hint">
                         this facet among its siblings — the parent's execution DAG
                       </span>
+                      <Show when={depsLoading()}>
+                        <span class="dossier-edges-loading">loading dependency edges…</span>
+                      </Show>
                     </div>
                     <button
                       type="button"
@@ -1097,6 +1135,11 @@ export function DossierView(props: {
                         ? 'the full subtree, to the leaves — hulls trace containment'
                         : 'direct children & their interdependencies'}
                     </span>
+                    {/* TE-17: the cohort's links are fetching — the layout
+                        re-ranks reactively the moment they land. */}
+                    <Show when={depsLoading()}>
+                      <span class="dossier-edges-loading">loading dependency edges…</span>
+                    </Show>
                     {/* TE-12 depth control: Direct (default) | All */}
                     <div
                       class="dossier-depth-toggle"

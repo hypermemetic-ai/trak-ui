@@ -2185,6 +2185,19 @@ svg.hovering .dossier-edge.cross.hl path.line { opacity: 1; }
   .dossier-deep-loading { animation: none; }
 }
 
+/* TE-17: the focused cohort's links are fetching (fetch-on-focus) */
+.dossier-edges-loading {
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: #8b949e;
+  animation: dossier-deep-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dossier-edges-loading { animation: none; }
+}
+
 /* ── Context section (TE-10): the parent's DAG, you-are-here ─────────── */
 
 /* the parent's title above the context DAG — clicking ascends */

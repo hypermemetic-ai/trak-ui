@@ -24,8 +24,12 @@
 //     the Workload home exactly as fast as the single-root app.
 //   * depends_on edges via facet.links(id, "out") per subtree node, run
 //     through a small concurrency pool over the multiplexed WS. Fired in
-//     the background after the tree paints; edges fade in. Lazy root loads
-//     append their nodes' edges to the union list.
+//     the background after the tree paints; edges fade in. TE-17: every
+//     edge write is a COVERAGE-TRACKED SCOPED MERGE (core/edge-coverage.ts)
+//     — "replace edges from the ids I fetched, keep the rest" — so
+//     concurrent fetches commute; ensureEdges(ids, maxAge) is the guarantee
+//     the dossier (fetch-on-focus cohort) and the canvas (visible set)
+//     call before laying anything out.
 //   * note counts via discuss.list(id, limit=1) — comment_list carries
 //     `total` — fetched lazily for nodes the user can currently see.
 //   * No polling, and the wire pushes NOTHING on facet creation (TE-15
@@ -70,7 +74,14 @@ import {
   type RelatesEdge,
 } from './dag'
 import { liveRoots, pickWorkloadRootId, orderRoots, type RootSummary } from './roots'
-import { isStale, mergeRootSubtree } from './freshness'
+import { isStale, mergeRootSubtree, rootOfNode } from './freshness'
+import {
+  idsNeedingEdges,
+  mergeEdgesFor,
+  pruneEdgesTo,
+  pruneCoverageTo,
+  EDGE_STALE_MS,
+} from './edge-coverage'
 import {
   parseLocation,
   serializeState,
@@ -95,6 +106,20 @@ export interface WorkloadStore {
   loading: Accessor<boolean>
   /** Edge fetch still in flight (tree already painted). */
   edgesLoading: Accessor<boolean>
+
+  // ── Edge coverage (TE-17) ────────────────────────────────────────────────
+  /** Per-facet outgoing-links coverage: id → when its links last landed.
+   *  Edge writes are scoped merges keyed on this, so concurrent fetches
+   *  commute (the boot wipe is structurally impossible now). */
+  edgeCoverage: Accessor<ReadonlyMap<string, number>>
+  /** Facet ids with an outgoing-links fetch currently in flight — the
+   *  dossier derives its "loading dependency edges…" state from this. */
+  edgePending: Accessor<ReadonlySet<string>>
+  /** GUARANTEE outgoing links for `ids` are loaded and at most `maxAgeMs`
+   *  old (default Infinity = ensure once). Covered-and-fresh ids cost zero
+   *  RPC; in-flight ids are never double-fetched. The dossier calls this
+   *  fetch-on-focus for its cohort; the canvas for its visible set. */
+  ensureEdges: (ids: readonly string[], maxAgeMs?: number) => Promise<void>
 
   // ── Multi-root surface (TE-11) ───────────────────────────────────────────
   /** Every non-archived root, Workload first (facet.list summaries). */
@@ -259,9 +284,14 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [dagRootRaw, setDagRootRaw] = createSignal<string | null>(initial.root)
   const [loadError, setLoadError] = createSignal<string | null>(null)
   const [loading, setLoading] = createSignal(false)
-  const [edgesLoading, setEdgesLoading] = createSignal(false)
   const [facets, setFacets] = createSignal<Map<string, DagNode>>(new Map())
   const [edges, setEdges] = createSignal<DagEdge[]>([])
+  // TE-17 edge coverage: id → when its outgoing links last landed; plus the
+  // ids with a links() fetch in flight (the dedup guard AND the dossier's
+  // loading state).
+  const [edgeCoverage, setEdgeCoverage] = createSignal<Map<string, number>>(new Map())
+  const [edgePending, setEdgePending] = createSignal<Set<string>>(new Set())
+  const edgesLoading = createMemo(() => edgePending().size > 0)
   const [view, setView] = createSignal<View>(initial.view)
   const [doc, setDoc] = createSignal<string | null>(initial.doc)
   const [open, setOpen] = createSignal<string[]>(initial.open)
@@ -369,35 +399,62 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     setOpen(pruneOpenMulti(idx, [...new Set(ridSet)], untrack(open), untrack(showArchived)))
   }
 
-  /** Fetch outgoing links for `ids` and merge ('append') or replace the
-   *  edge list. Lazy root loads append; refresh replaces wholesale. */
-  const loadEdgesFor = async (ids: readonly string[], mode: 'replace' | 'append'): Promise<void> => {
-    setEdgesLoading(true)
+  /**
+   * GUARANTEE outgoing links for `ids` are loaded and at most `maxAgeMs`
+   * old (TE-17). Covered-and-fresh ids cost zero RPC; in-flight ids are
+   * never double-fetched. Writes are SCOPED merges — "replace edges FROM
+   * the ids I just fetched, keep everything else" — so concurrent calls
+   * commute: the old wholesale `setEdges(found)` replace is what let the
+   * slow boot-time whole-union fetch clobber a lazy root's freshly
+   * appended edges (the PLEXUS-FLOW flat-row defect).
+   */
+  const ensureEdges = async (ids: readonly string[], maxAgeMs = Infinity): Promise<void> => {
+    const want = idsNeedingEdges(
+      untrack(edgeCoverage),
+      untrack(edgePending),
+      ids,
+      maxAgeMs,
+      Date.now(),
+    )
+    if (want.length === 0) return
+    setEdgePending((prev) => {
+      const next = new Set(prev)
+      for (const id of want) next.add(id)
+      return next
+    })
     try {
       const found: DagEdge[] = []
-      const seen = new Set<string>(
-        mode === 'append'
-          ? untrack(edges).map((e) => `${e.fromId}|${e.kind}|${e.toId}`)
-          : [],
-      )
-      await pool(ids, 8, async (id) => {
+      const ok = new Set<string>()
+      await pool(want, 8, async (id) => {
         try {
           for await (const ev of conn.facet.links(id, 'outgoing', null) as AsyncGenerator<TrakEvent>) {
             if (ev.type === 'link_detail' || ev.type === 'link_created') {
               const e = ev.edge as Edge
-              const key = `${e.fromId}|${e.kind}|${e.toId}`
-              if (seen.has(key)) continue
-              seen.add(key)
               found.push({ fromId: e.fromId, toId: e.toId, kind: e.kind })
             }
           }
+          ok.add(id)
         } catch {
-          // Per-facet links() failure is non-fatal.
+          // Per-facet links() failure is non-fatal — the id stays
+          // UNCOVERED so the next ensure retries it.
         }
       })
-      setEdges((prev) => (mode === 'append' ? [...prev, ...found] : found))
+      if (ok.size > 0) {
+        // Edges from a stream that died mid-flight don't count as truth.
+        setEdges((prev) => mergeEdgesFor(prev, ok, found.filter((e) => ok.has(e.fromId))))
+        const now = Date.now()
+        setEdgeCoverage((prev) => {
+          const next = new Map(prev)
+          for (const id of ok) next.set(id, now)
+          return next
+        })
+      }
     } finally {
-      setEdgesLoading(false)
+      setEdgePending((prev) => {
+        const next = new Set(prev)
+        for (const id of want) next.delete(id)
+        return next
+      })
     }
   }
 
@@ -431,8 +488,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
         })
         setLoadedRoots((prev) => new Set(prev).add(rid))
         rootLoadedAt.set(rid, Date.now())
-        // Edges for the new subtree land in the background, appended.
-        void loadEdgesFor([...m.keys()], 'append')
+        // Edges for the new subtree land in the background — a scoped
+        // merge per id (TE-17), immune to concurrent whole-union fetches.
+        void ensureEdges([...m.keys()])
       } catch (err) {
         // Non-fatal: the navigator section just stays unloaded; a retry is
         // another expand/visit away.
@@ -452,10 +510,10 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
 
   /** Refetch ONE loaded root's subtree (TE-15): the staleness path and the
    *  navigator's per-root ↻ both land here. Creations/updates merge into
-   *  the union map, server-side deletions drop out (mergeRootSubtree);
-   *  edges load only for ids we didn't know — link changes on existing
-   *  facets stay the global refresh's job (RPC budget: one grep, not one
-   *  links() per subtree node, on every stale expand). */
+   *  the union map, server-side deletions drop out (mergeRootSubtree).
+   *  Edges: ensureEdges fetches exactly the never-covered (new) ids here —
+   *  same RPC budget as before — while links wired LATER between known
+   *  facets are healed by the dossier/canvas fetch-on-focus TTL (TE-17). */
   const refreshRoot = (rid: string): Promise<void> => {
     if (!untrack(loadedRoots).has(rid)) return ensureRoot(rid)
     const existing = inFlightRoots.get(rid)
@@ -467,12 +525,11 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
         // A successful subtree grep always contains the root itself — empty
         // means the stream died. Keep the loaded tree.
         if (m.size === 0) return
-        const newIds = [...m.keys()].filter((k) => !untrack(facets).has(k))
         setFacets((prev) => mergeRootSubtree(prev, rid, m))
         rootLoadedAt.set(rid, Date.now())
         // Deleted facets may have been open/selected — prune.
         pruneOpenNow()
-        if (newIds.length > 0) void loadEdgesFor(newIds, 'append')
+        void ensureEdges([...m.keys()])
       } catch (err) {
         // Non-fatal: the tree the user sees stays; the next trigger retries.
         console.error('[trak/store] root refresh failed:', rid, err)
@@ -491,6 +548,17 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
 
   const markRootStale = (rid: string): void => {
     rootLoadedAt.set(rid, 0)
+    // Staleness means "re-verify everything about this root on next use" —
+    // age the subtree's EDGE coverage too, so the fetch-on-focus TTL
+    // (TE-17) refetches links, not just facets.
+    const m = untrack(facets)
+    setEdgeCoverage((prev) => {
+      const next = new Map(prev)
+      for (const id of prev.keys()) {
+        if (rootOfNode(m, id) === rid) next.set(id, 0)
+      }
+      return next
+    })
   }
 
   let refreshSeq = 0
@@ -526,15 +594,35 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
         }
         for (const [k, v] of m) next.set(k, v)
       }
-      setFacets(next)
-      setLoadedRoots(new Set(want))
+      // Commit. FUNCTIONAL merges (TE-17): a root loaded CONCURRENTLY while
+      // this refresh was in flight (cold deep-link → ensureRoot landing
+      // mid-boot) must survive — the old wholesale setFacets/setLoadedRoots
+      // wiped it.
+      const wantSet = new Set(want)
+      setFacets((prev) => {
+        const out = new Map(next)
+        for (const [id, n] of prev) {
+          if (out.has(id)) continue
+          const r = rootOfNode(prev, id)
+          if (r && !wantSet.has(r)) out.set(id, n)
+        }
+        return out
+      })
+      setLoadedRoots((prev) => new Set([...want, ...[...prev].filter((r) => !wantSet.has(r))]))
       const now = Date.now()
       for (const rid of want) rootLoadedAt.set(rid, now)
       setRootState('ready')
       // Drop open/selected entries that no longer resolve.
       pruneOpenNow()
-      // Edges land in the background — tree paints first.
-      void loadEdgesFor([...next.keys()], 'replace')
+      // Edges land in the background — tree paints first. Prune edge state
+      // to the live union (deleted facets fall out), then force-refresh
+      // links for the refetched trees (maxAge 0 = the refresh button means
+      // "re-read the world"); concurrently loaded roots keep their fresh
+      // coverage untouched.
+      const liveIds = new Set(untrack(facets).keys())
+      setEdges((prev) => pruneEdgesTo(prev, liveIds))
+      setEdgeCoverage((prev) => pruneCoverageTo(prev, liveIds))
+      void ensureEdges([...next.keys()], 0)
       // A deep-linked canvas root (?root=) loads lazily after the home tree.
       const want2 = untrack(dagRootRaw)
       if (want2 && want2 !== wl) void ensureRoot(want2)
@@ -645,10 +733,16 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     })
   }
 
-  // Fetch counts for whatever just became visible.
+  // Fetch counts for whatever just became visible — and GUARANTEE the
+  // visible cohort's dependency edges (TE-17): the canvas never lays out a
+  // set whose links were skipped/wiped, and a stale cohort (links wired
+  // after the facets were first seen) heals on the TTL.
   createEffect(() => {
     const ids = [...visible()]
-    if (ids.length > 0) ensureNoteCounts(ids)
+    if (ids.length > 0) {
+      ensureNoteCounts(ids)
+      void ensureEdges(ids, EDGE_STALE_MS)
+    }
   })
 
   // ── URL sync (history machinery carried over from the old scope-store) ──
@@ -861,6 +955,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     loadError,
     loading,
     edgesLoading,
+    edgeCoverage,
+    edgePending,
+    ensureEdges,
     roots,
     loadedRoots,
     loadingRoots,
