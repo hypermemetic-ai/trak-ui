@@ -36,25 +36,254 @@ import {
   smoothPath,
   depGroups,
   hasAnyDeps,
+  contextScope,
   type StatusGroup,
   type DepRef,
   type ScopeDagEdge,
+  type ScopeDagLayout,
 } from '@core/dossier'
 import type { TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 import { NotesThread } from './NotesThread'
 
-/** Edge-kind rendering table (the prototype's KIND map). */
+/** Edge-kind rendering table (the prototype's KIND map). Marker values are
+ *  SUFFIXES — each ScopeDagSvg instance prefixes them with its own marker
+ *  namespace so two DAGs on one page never collide on SVG defs ids. */
 const EDGE_KIND: Record<
   string,
   { stroke: string; dash: string; label: string; marker: string | null }
 > = {
-  depends_on: { stroke: '#8a93a6', dash: '', label: 'depends on', marker: 'dossier-arr-dep' },
-  blocks: { stroke: '#e08585', dash: '', label: 'blocks', marker: 'dossier-arr-blk' },
+  depends_on: { stroke: '#8a93a6', dash: '', label: 'depends on', marker: 'dep' },
+  blocks: { stroke: '#e08585', dash: '', label: 'blocks', marker: 'blk' },
   relates_to: { stroke: '#5b6475', dash: '5,4', label: 'relates', marker: null },
-  duplicates: { stroke: '#c39ad6', dash: '2,4', label: 'duplicates', marker: 'dossier-arr-dup' },
+  duplicates: { stroke: '#c39ad6', dash: '2,4', label: 'duplicates', marker: 'dup' },
 }
 const edgeKind = (kind: string) => EDGE_KIND[kind] ?? EDGE_KIND['relates_to']!
+const MARKER_FILL: Record<string, string> = { dep: '#8a93a6', blk: '#e08585', dup: '#c39ad6' }
+
+/**
+ * One auto-laid-out scope DAG as SVG — shared by the dossier's Execution DAG
+ * (this scope's children) and the Context section (TE-10: the PARENT's
+ * execution DAG with a you-are-here marker on the current facet). Owns its
+ * hover trace state; geometry comes from layoutScopeDag.
+ */
+function ScopeDagSvg(props: {
+  layout: ScopeDagLayout
+  store: WorkloadStore
+  /** Static class for the <svg> — 'dossier-dag' (children) or
+   *  'dossier-ctx-dag' (context). Test selectors scope on it. */
+  svgClass: string
+  /** SVG defs namespace, e.g. 'dossier-arr' / 'dossier-ctx-arr'. */
+  markerPrefix: string
+  /** Per-instance node data-attribute name (selector scoping). */
+  nodeAttr: 'data-dag-node' | 'data-ctx-node'
+  /** The you-are-here facet (context instance only). */
+  hereId?: string | null
+  passes: (n: DagNode) => boolean
+  depState: (n: DagNode) => 'ready' | 'blocked' | null
+  subCount: (id: string) => number
+  onOpen: (id: string) => void
+}) {
+  const [hoverId, setHoverId] = createSignal<string | null>(null)
+  // Navigating away swaps the layout — drop any stale hover trace with it.
+  createEffect(() => {
+    props.layout
+    setHoverId(null)
+  })
+
+  const hotEdges = createMemo<Set<string>>(() => {
+    const h = hoverId()
+    if (!h) return new Set<string>()
+    const out = new Set<string>()
+    for (const e of props.layout.edges) {
+      if (e.fromId === h || e.toId === h) out.add(e.key)
+    }
+    return out
+  })
+
+  const hotNodes = createMemo<Set<string>>(() => {
+    const h = hoverId()
+    if (!h) return new Set<string>()
+    const out = new Set<string>([h])
+    for (const e of props.layout.edges) {
+      if (e.fromId === h) out.add(e.toId)
+      if (e.toId === h) out.add(e.fromId)
+    }
+    return out
+  })
+
+  const isHere = (id: string): boolean => props.hereId != null && props.hereId === id
+
+  return (
+    <svg
+      class={`${props.svgClass} ${hoverId() ? 'hovering' : ''}`}
+      width={props.layout.width}
+      height={props.layout.height}
+      viewBox={`0 0 ${props.layout.width} ${props.layout.height}`}
+    >
+      <defs>
+        <For each={Object.keys(MARKER_FILL)}>
+          {(suffix) => (
+            <marker
+              id={`${props.markerPrefix}-${suffix}`}
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M0,0L10,5L0,10z" fill={MARKER_FILL[suffix]} />
+            </marker>
+          )}
+        </For>
+      </defs>
+      {/* edges under the nodes */}
+      <For each={props.layout.edges}>
+        {(e: ScopeDagEdge) => {
+          const k = edgeKind(e.kind)
+          return (
+            <g
+              class={`dossier-edge ${hotEdges().has(e.key) ? 'hl' : ''}`}
+              data-edge-from={e.fromId}
+              data-edge-to={e.toId}
+              data-edge-kind={e.kind}
+            >
+              <path
+                class="line"
+                d={smoothPath(e.points)}
+                fill="none"
+                stroke={k.stroke}
+                stroke-width="1.4"
+                stroke-dasharray={k.dash || undefined}
+                marker-end={k.marker ? `url(#${props.markerPrefix}-${k.marker})` : undefined}
+              />
+              <Show when={e.labelX !== null}>
+                <text x={e.labelX!} y={e.labelY! + 3} text-anchor="middle">
+                  {k.label}
+                </text>
+              </Show>
+            </g>
+          )
+        }}
+      </For>
+      {/* nodes on top */}
+      <For each={props.layout.nodes}>
+        {(nd) => {
+          const n = (): DagNode | undefined => props.store.node(nd.id)
+          const dim = (): boolean => {
+            if (isHere(nd.id)) return false // you-are-here never dims
+            const f2 = n()
+            return f2 ? !props.passes(f2) : false
+          }
+          const marker = (): string => {
+            const f2 = n()
+            if (!f2) return ''
+            const d = props.depState(f2)
+            return d === 'blocked' ? '⊘ ' : d === 'ready' ? '▸ ' : ''
+          }
+          return (
+            <g
+              class={`dossier-gnode ${dim() ? 'dimmed' : ''} ${
+                hotNodes().has(nd.id) ? 'hl' : ''
+              } ${isHere(nd.id) ? 'dossier-you-are-here' : ''}`}
+              {...{ [props.nodeAttr]: nd.id }}
+              onMouseEnter={() => setHoverId(nd.id)}
+              onMouseLeave={() => setHoverId(null)}
+              onClick={() => {
+                if (!isHere(nd.id)) props.onOpen(nd.id)
+              }}
+            >
+              <title>
+                {n()?.title ?? nd.id} [{n()?.status ?? '?'}]
+                {isHere(nd.id) ? ' — you are here' : ''}
+              </title>
+              <Show when={isHere(nd.id)}>
+                {/* TE-10 you-are-here halo: an accent ring offset around the
+                    node, independent of (and surviving) the pastel fill. */}
+                <rect
+                  class="dossier-here-ring"
+                  x={nd.x - 4}
+                  y={nd.y - 4}
+                  width={nd.w + 8}
+                  height={nd.h + 8}
+                  rx="11"
+                  fill="none"
+                  stroke="#58a6ff"
+                  stroke-width="2"
+                />
+              </Show>
+              <rect
+                class="dossier-node-rect"
+                x={nd.x}
+                y={nd.y}
+                width={nd.w}
+                height={nd.h}
+                rx="8"
+                fill={statusHex(n()?.status ?? '')}
+                stroke="rgba(0,0,0,.35)"
+                stroke-width="1"
+              />
+              <For each={nd.lines}>
+                {(line, i) => (
+                  <text
+                    x={nd.x + nd.w / 2}
+                    y={nd.y + 17 + i() * 14}
+                    text-anchor="middle"
+                    font-size="11"
+                    font-weight="600"
+                    fill="#111"
+                  >
+                    {line}
+                  </text>
+                )}
+              </For>
+              <text
+                x={nd.x + nd.w / 2}
+                y={nd.y + nd.h - 7}
+                text-anchor="middle"
+                font-size="8.5"
+                fill="#3d4450"
+                letter-spacing=".05em"
+              >
+                {marker()}
+                {(n()?.status ?? '').toUpperCase()}
+                {props.subCount(nd.id) > 0 ? ` · ${props.subCount(nd.id)}` : ''}
+              </text>
+              <Show when={isHere(nd.id)}>
+                {/* The badge breaks the ring's top edge — readable over any
+                    status pastel (own dark-accent fill + white text). */}
+                <g class="dossier-here-pill" pointer-events="none">
+                  <rect
+                    x={nd.x + nd.w / 2 - 41}
+                    y={nd.y - 11}
+                    width="82"
+                    height="14"
+                    rx="7"
+                    fill="#1f6feb"
+                    stroke="#0d1117"
+                    stroke-width="1.5"
+                  />
+                  <text
+                    x={nd.x + nd.w / 2}
+                    y={nd.y - 0.5}
+                    text-anchor="middle"
+                    font-size="7.5"
+                    font-weight="700"
+                    fill="#ffffff"
+                    letter-spacing=".12em"
+                  >
+                    YOU ARE HERE
+                  </text>
+                </g>
+              </Show>
+            </g>
+          )
+        }}
+      </For>
+    </svg>
+  )
+}
 
 export function DossierView(props: {
   store: WorkloadStore
@@ -193,29 +422,19 @@ export function DossierView(props: {
   // ── Embedded Execution DAG (dagre over the scope's children) ─────────────
   const dagLayout = createMemo(() => layoutScopeDag(kids(), props.store.edges()))
 
-  const [hoverId, setHoverId] = createSignal<string | null>(null)
-
-  const hotEdges = createMemo<Set<string>>(() => {
-    const h = hoverId()
-    const lay = dagLayout()
-    if (!h || !lay) return new Set<string>()
-    const out = new Set<string>()
-    for (const e of lay.edges) {
-      if (e.fromId === h || e.toId === h) out.add(e.key)
-    }
-    return out
+  // ── Context (TE-10): the PARENT's execution DAG, you-are-here ────────────
+  const ctx = createMemo(() => {
+    const id = docId()
+    const idx = props.store.index()
+    if (!id || !idx || isRoot()) return null
+    return contextScope(idx, id, props.store.showArchived())
   })
 
-  const hotNodes = createMemo<Set<string>>(() => {
-    const h = hoverId()
-    const lay = dagLayout()
-    if (!h || !lay) return new Set<string>()
-    const out = new Set<string>([h])
-    for (const e of lay.edges) {
-      if (e.fromId === h) out.add(e.toId)
-      if (e.toId === h) out.add(e.fromId)
-    }
-    return out
+  // contextScope guarantees ≥1 sibling (the facet itself), so this is
+  // non-null exactly when ctx() is.
+  const ctxLayout = createMemo(() => {
+    const c = ctx()
+    return c ? layoutScopeDag(c.siblings, props.store.edges()) : null
   })
 
   // ── Dependencies prose (this node's own edges, every kind) ───────────────
@@ -232,7 +451,6 @@ export function DossierView(props: {
     docId() // reset transient state on navigation
     setActionError(null)
     setConfirmingArchive(false)
-    setHoverId(null)
     if (mainEl) mainEl.scrollTop = 0
   })
 
@@ -559,6 +777,14 @@ export function DossierView(props: {
                   <button type="button" onClick={() => scrollToSection('dossier-sec-body')}>
                     Document
                   </button>
+                  <Show when={ctx()}>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('dossier-sec-context')}
+                    >
+                      Context
+                    </button>
+                  </Show>
                   <button type="button" onClick={() => scrollToSection('dossier-sec-dag')}>
                     Execution DAG
                   </button>
@@ -584,6 +810,54 @@ export function DossierView(props: {
                   </Show>
                 </section>
 
+                {/* ── Context (TE-10): the parent's execution DAG with a
+                       you-are-here marker on this facet. Roots skip it. ──── */}
+                <Show when={ctx() && ctxLayout()}>
+                  <section id="dossier-sec-context" class="dossier-section">
+                    <div class="dossier-sec-head">
+                      Context
+                      <span class="hint">
+                        this facet among its siblings — the parent's execution DAG
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="dossier-ctx-parent"
+                      data-ctx-parent={ctx()!.parent.id}
+                      title={`open the parent dossier: ${ctx()!.parent.title}`}
+                      onClick={() => go(ctx()!.parent.id)}
+                    >
+                      <span class="dossier-ctx-up">↖</span>
+                      <span
+                        class="dossier-dot"
+                        style={{ background: statusHex(ctx()!.parent.status) }}
+                      />
+                      <span class="dossier-ctx-parent-title">{ctx()!.parent.title}</span>
+                      <span class="dossier-ctx-parent-hint">open parent</span>
+                    </button>
+                    <div class="dossier-ctx-panel">
+                      <ScopeDagSvg
+                        layout={ctxLayout()!}
+                        store={props.store}
+                        svgClass="dossier-ctx-dag"
+                        markerPrefix="dossier-ctx-arr"
+                        nodeAttr="data-ctx-node"
+                        hereId={docId()}
+                        passes={passes}
+                        depState={depState}
+                        subCount={subCount}
+                        onOpen={go}
+                      />
+                    </div>
+                    <div class="dossier-ctx-legend">
+                      <span class="dossier-here-key" /> you are here
+                      <span class="dossier-legend-hint">
+                        click a sibling to open its dossier · the title above ascends
+                      </span>
+                    </div>
+                  </section>
+                </Show>
+
                 {/* ── Execution DAG ────────────────────────────────────── */}
                 <section id="dossier-sec-dag" class="dossier-section">
                   <div class="dossier-sec-head">
@@ -599,149 +873,17 @@ export function DossierView(props: {
                     {(lay) => (
                       <>
                         <div class="dossier-dag-panel">
-                          <svg
-                            class={`dossier-dag ${hoverId() ? 'hovering' : ''}`}
-                            width={lay().width}
-                            height={lay().height}
-                            viewBox={`0 0 ${lay().width} ${lay().height}`}
-                          >
-                            <defs>
-                              <marker
-                                id="dossier-arr-dep"
-                                viewBox="0 0 10 10"
-                                refX="9"
-                                refY="5"
-                                markerWidth="7"
-                                markerHeight="7"
-                                orient="auto-start-reverse"
-                              >
-                                <path d="M0,0L10,5L0,10z" fill="#8a93a6" />
-                              </marker>
-                              <marker
-                                id="dossier-arr-blk"
-                                viewBox="0 0 10 10"
-                                refX="9"
-                                refY="5"
-                                markerWidth="7"
-                                markerHeight="7"
-                                orient="auto-start-reverse"
-                              >
-                                <path d="M0,0L10,5L0,10z" fill="#e08585" />
-                              </marker>
-                              <marker
-                                id="dossier-arr-dup"
-                                viewBox="0 0 10 10"
-                                refX="9"
-                                refY="5"
-                                markerWidth="7"
-                                markerHeight="7"
-                                orient="auto-start-reverse"
-                              >
-                                <path d="M0,0L10,5L0,10z" fill="#c39ad6" />
-                              </marker>
-                            </defs>
-                            {/* edges under the nodes */}
-                            <For each={lay().edges}>
-                              {(e: ScopeDagEdge) => {
-                                const k = edgeKind(e.kind)
-                                return (
-                                  <g
-                                    class={`dossier-edge ${hotEdges().has(e.key) ? 'hl' : ''}`}
-                                    data-edge-from={e.fromId}
-                                    data-edge-to={e.toId}
-                                    data-edge-kind={e.kind}
-                                  >
-                                    <path
-                                      class="line"
-                                      d={smoothPath(e.points)}
-                                      fill="none"
-                                      stroke={k.stroke}
-                                      stroke-width="1.4"
-                                      stroke-dasharray={k.dash || undefined}
-                                      marker-end={k.marker ? `url(#${k.marker})` : undefined}
-                                    />
-                                    <Show when={e.labelX !== null}>
-                                      <text
-                                        x={e.labelX!}
-                                        y={e.labelY! + 3}
-                                        text-anchor="middle"
-                                      >
-                                        {k.label}
-                                      </text>
-                                    </Show>
-                                  </g>
-                                )
-                              }}
-                            </For>
-                            {/* nodes on top */}
-                            <For each={lay().nodes}>
-                              {(nd) => {
-                                const n = (): DagNode | undefined =>
-                                  props.store.node(nd.id)
-                                const dim = (): boolean => {
-                                  const f2 = n()
-                                  return f2 ? !passes(f2) : false
-                                }
-                                const marker = (): string => {
-                                  const f2 = n()
-                                  if (!f2) return ''
-                                  const d = depState(f2)
-                                  return d === 'blocked' ? '⊘ ' : d === 'ready' ? '▸ ' : ''
-                                }
-                                return (
-                                  <g
-                                    class={`dossier-gnode ${dim() ? 'dimmed' : ''} ${
-                                      hotNodes().has(nd.id) ? 'hl' : ''
-                                    }`}
-                                    data-dag-node={nd.id}
-                                    onMouseEnter={() => setHoverId(nd.id)}
-                                    onMouseLeave={() => setHoverId(null)}
-                                    onClick={() => go(nd.id)}
-                                  >
-                                    <title>
-                                      {n()?.title ?? nd.id} [{n()?.status ?? '?'}]
-                                    </title>
-                                    <rect
-                                      x={nd.x}
-                                      y={nd.y}
-                                      width={nd.w}
-                                      height={nd.h}
-                                      rx="8"
-                                      fill={statusHex(n()?.status ?? '')}
-                                      stroke="rgba(0,0,0,.35)"
-                                      stroke-width="1"
-                                    />
-                                    <For each={nd.lines}>
-                                      {(line, i) => (
-                                        <text
-                                          x={nd.x + nd.w / 2}
-                                          y={nd.y + 17 + i() * 14}
-                                          text-anchor="middle"
-                                          font-size="11"
-                                          font-weight="600"
-                                          fill="#111"
-                                        >
-                                          {line}
-                                        </text>
-                                      )}
-                                    </For>
-                                    <text
-                                      x={nd.x + nd.w / 2}
-                                      y={nd.y + nd.h - 7}
-                                      text-anchor="middle"
-                                      font-size="8.5"
-                                      fill="#3d4450"
-                                      letter-spacing=".05em"
-                                    >
-                                      {marker()}
-                                      {(n()?.status ?? '').toUpperCase()}
-                                      {subCount(nd.id) > 0 ? ` · ${subCount(nd.id)}` : ''}
-                                    </text>
-                                  </g>
-                                )
-                              }}
-                            </For>
-                          </svg>
+                          <ScopeDagSvg
+                            layout={lay()}
+                            store={props.store}
+                            svgClass="dossier-dag"
+                            markerPrefix="dossier-arr"
+                            nodeAttr="data-dag-node"
+                            passes={passes}
+                            depState={depState}
+                            subCount={subCount}
+                            onOpen={go}
+                          />
                         </div>
                         <div class="dossier-dag-legend">
                           <span>

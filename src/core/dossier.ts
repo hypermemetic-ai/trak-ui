@@ -16,6 +16,7 @@
 //   * title helpers (codeOf / wrapLabel / shortId)
 
 import dagre from '@dagrejs/dagre'
+import { renderableChildren } from './dag'
 import type { DagEdge, DagIndex, DagNode } from './dag'
 import type { Pt } from './layout'
 
@@ -167,6 +168,42 @@ export function scopeEdges(
     out.push(e)
   }
   return out
+}
+
+// ─── Context scope (TE-10): the parent's execution DAG ──────────────────────
+
+export interface ContextScope {
+  /** The current facet's parent (may be the Workload root). */
+  parent: DagNode
+  /** The parent's renderable children — the current facet's sibling cohort
+   *  in TE-6 resolution order. The current facet is ALWAYS included, even
+   *  when the archived filter would hide it (you-are-here must exist). */
+  siblings: DagNode[]
+}
+
+/**
+ * The sibling subgraph a facet sits in: its parent plus the parent's direct
+ * children (the cohort the facet executes among). Feed `siblings` to
+ * layoutScopeDag with the full edge list to get the parent's execution DAG.
+ *
+ * Returns null when there is no context to show:
+ *   * `id` IS the root (the root has no parent — roots skip the section)
+ *   * `id` is unknown to the index (deep link outside the loaded subtree)
+ *   * the parent is missing/unknown (orphans)
+ */
+export function contextScope(
+  index: DagIndex,
+  id: string,
+  showArchived: boolean,
+): ContextScope | null {
+  if (id === index.rootId) return null
+  const node = index.byId.get(id)
+  if (!node || !node.parentId) return null
+  const parent = index.byId.get(node.parentId)
+  if (!parent) return null
+  let siblings = renderableChildren(index, parent.id, showArchived)
+  if (!siblings.some((s) => s.id === id)) siblings = [...siblings, node]
+  return { parent, siblings }
 }
 
 // ─── Embedded Execution DAG layout (dagre) ──────────────────────────────────

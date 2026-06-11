@@ -17,6 +17,7 @@ import {
   wrapLabel,
   layoutScopeDag,
   smoothPath,
+  contextScope,
 } from '../src/core/dossier'
 import { buildIndex, type DagNode, type DagEdge } from '../src/core/dag'
 
@@ -197,6 +198,77 @@ describe('depGroups', () => {
     const g = emptyDepGroups()
     g.relates.push({ otherId: 'x', external: false })
     expect(hasAnyDeps(g)).toBe(true)
+  })
+})
+
+describe('contextScope (TE-10)', () => {
+  // root → p (scope) → { a, b, c } ; q is a top-level sibling scope.
+  const tree = (): DagNode[] => [
+    node('root', 'active', null),
+    node('p', 'active', 'root'),
+    node('q', 'pending', 'root'),
+    node('a', 'pending', 'p'),
+    node('b', 'pending', 'p'),
+    node('c', 'done', 'p'),
+  ]
+
+  test('null for the root — roots skip the Context section', () => {
+    const idx = buildIndex(tree(), 'root')
+    expect(contextScope(idx, 'root', false)).toBeNull()
+  })
+
+  test('null for ids outside the index and for orphans', () => {
+    const idx = buildIndex(tree(), 'root')
+    expect(contextScope(idx, 'ghost', false)).toBeNull()
+    const orphanIdx = buildIndex(
+      [node('root', 'active', null), node('lost', 'pending', 'nowhere')],
+      'root',
+    )
+    expect(contextScope(orphanIdx, 'lost', false)).toBeNull()
+  })
+
+  test('returns the parent and the full sibling cohort, current included', () => {
+    const idx = buildIndex(tree(), 'root')
+    const ctx = contextScope(idx, 'b', false)!
+    expect(ctx.parent.id).toBe('p')
+    expect(ctx.siblings.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('a top-level facet contextualizes against the Workload root', () => {
+    const idx = buildIndex(tree(), 'root')
+    const ctx = contextScope(idx, 'p', false)!
+    expect(ctx.parent.id).toBe('root')
+    expect(ctx.siblings.map((s) => s.id)).toEqual(['p', 'q'])
+  })
+
+  test('siblings keep TE-6 resolution order (dependency-first)', () => {
+    // a depends_on c → c outranks a; b stays first (createdAt tiebreak).
+    const idx = buildIndex(tree(), 'root', [{ fromId: 'a', toId: 'c', kind: 'depends_on' }])
+    const ctx = contextScope(idx, 'a', false)!
+    expect(ctx.siblings.map((s) => s.id)).toEqual(['b', 'c', 'a'])
+  })
+
+  test('archived siblings honor the filter; the current facet never hides', () => {
+    const nodes = [...tree(), node('z', 'archived', 'p')]
+    const idx = buildIndex(nodes, 'root')
+    expect(
+      contextScope(idx, 'a', false)!.siblings.map((s) => s.id),
+    ).toEqual(['a', 'b', 'c'])
+    // (z's derived createdAt lands between b and c — order is by date)
+    expect(
+      contextScope(idx, 'a', true)!.siblings.map((s) => s.id),
+    ).toEqual(['a', 'b', 'z', 'c'])
+    // Deep-linked INTO the archived facet with the filter on: you-are-here
+    // must still exist, so z joins its own context.
+    const hidden = contextScope(idx, 'z', false)!
+    expect(hidden.siblings.map((s) => s.id)).toEqual(['a', 'b', 'c', 'z'])
+  })
+
+  test('does not mutate the index when re-adding the current facet', () => {
+    const nodes = [...tree(), node('z', 'archived', 'p')]
+    const idx = buildIndex(nodes, 'root')
+    contextScope(idx, 'z', false)
+    expect(idx.childrenOf.get('p')!.map((s) => s.id)).toEqual(['a', 'b', 'z', 'c'])
   })
 })
 
