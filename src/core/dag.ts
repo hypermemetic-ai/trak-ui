@@ -239,6 +239,29 @@ export function isExpandable(index: DagIndex, id: string, showArchived: boolean)
   return renderableChildren(index, id, showArchived).length > 0
 }
 
+/** Re-root an index without rebuilding it (TE-11: the union index carries
+ *  every loaded root's nodes in byId/childrenOf — only rootId steers the
+ *  visibility walks). buildIndex's only rootId-dependent step is skipping
+ *  the root in childrenOf, and roots have no parent anyway. */
+export function rerootIndex(index: DagIndex, rootId: string): DagIndex {
+  return index.rootId === rootId ? index : { ...index, rootId }
+}
+
+/** All descendant ids of `rootId` (the root itself excluded). Cycle-safe.
+ *  Scopes per-tree rollups (canvas scope stats) in the multi-root union. */
+export function subtreeIds(index: DagIndex, rootId: string): Set<string> {
+  const out = new Set<string>()
+  const walk = (pid: string): void => {
+    for (const c of index.childrenOf.get(pid) ?? []) {
+      if (out.has(c.id)) continue
+      out.add(c.id)
+      walk(c.id)
+    }
+  }
+  walk(rootId)
+  return out
+}
+
 /**
  * Normalize an open set against the current tree: drop ids that are not
  * visible containers (collapsed ancestors, archived prunes, deleted nodes).
@@ -252,6 +275,29 @@ export function pruneOpen(
   const openSet = new Set(open)
   const visible = visibleIds(index, openSet, showArchived)
   return open.filter((id) => visible.has(id) && childCount(index, id) > 0)
+}
+
+/**
+ * Multi-root pruneOpen (TE-11): an open id survives if it is a visible
+ * container under ANY of the given roots — the open set is shared across
+ * canvas roots, so a refresh while viewing Workload must not strip a
+ * Portfolio expansion. Order is preserved.
+ */
+export function pruneOpenMulti(
+  index: DagIndex,
+  rootIds: readonly string[],
+  open: readonly string[],
+  showArchived: boolean,
+): string[] {
+  const openSet = new Set(open)
+  const keep = new Set<string>()
+  for (const rid of rootIds) {
+    const visible = visibleIds(rerootIndex(index, rid), openSet, showArchived)
+    for (const id of open) {
+      if (visible.has(id) && childCount(index, id) > 0) keep.add(id)
+    }
+  }
+  return open.filter((id) => keep.has(id))
 }
 
 // ─── Edges ──────────────────────────────────────────────────────────────────
@@ -296,6 +342,40 @@ export function visibleEdges(
       downstreamId: e.fromId,
       blocking: !isTerminalStatus(upstream?.status ?? ''),
     })
+  }
+  return out
+}
+
+/** A relates_to edge with both endpoints visible on the canvas (TE-11).
+ *  Undirected decoration: rendered dimmed, no resolution semantics, never
+ *  fed to the layout ranker. */
+export interface RelatesEdge {
+  /** Stable undirected key (`a~b`, ids sorted). */
+  key: string
+  aId: string
+  bId: string
+}
+
+/**
+ * relates_to edges between visible nodes, deduped per unordered pair.
+ * Cross-root relates_to edges qualify exactly when both ends are loaded
+ * AND visible on the current canvas tree; with one end outside the visible
+ * set there is no geometry to draw against, so they are skipped.
+ */
+export function visibleRelatesEdges(
+  edges: readonly DagEdge[],
+  visible: ReadonlySet<string>,
+): RelatesEdge[] {
+  const out: RelatesEdge[] = []
+  const seen = new Set<string>()
+  for (const e of edges) {
+    if (e.kind !== 'relates_to' || e.fromId === e.toId) continue
+    if (!visible.has(e.fromId) || !visible.has(e.toId)) continue
+    const [a, b] = e.fromId < e.toId ? [e.fromId, e.toId] : [e.toId, e.fromId]
+    const key = `${a}~${b}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, aId: a, bId: b })
   }
   return out
 }

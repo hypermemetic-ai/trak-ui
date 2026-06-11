@@ -389,7 +389,7 @@ export function App() {
             <button
               type="button"
               class="dag-refresh"
-              title="reload the workload tree"
+              title="reload the loaded trees"
               disabled={store()!.loading()}
               onClick={() => void store()!.refresh()}
             >

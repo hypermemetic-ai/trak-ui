@@ -9,8 +9,11 @@
 //
 //   /                        the Workload root's dossier (the default)
 //   /f/<facetId>             a facet's dossier (per-facet document page)
-//   /dag                     the Workload execution DAG canvas
+//   /dag                     the execution DAG canvas (Workload by default)
 //   /inbox                   the approval inbox (pending queue)
+//   ?root=<facetId>          DAG canvas tree root (TE-11 root picker);
+//                            omitted for the Workload default (push:
+//                            switching trees is navigation)
 //   ?sel=<facetId>           selected facet -> DAG side panel (replace)
 //   ?open=<id,id,...>        expanded node set, comma-joined, order = the
 //                            order boxes were opened (push: expansion is
@@ -47,6 +50,8 @@ export interface UrlState {
   view: View
   /** Dossier facet id (/f/<id>); null = the Workload root's dossier. */
   doc: string | null
+  /** DAG canvas tree root (TE-11); null = the Workload root (default). */
+  root: string | null
   /** Selected facet id (drives the DAG side panel). */
   sel: string | null
   /** Expanded node ids, in the order they were opened. */
@@ -63,6 +68,7 @@ export function defaultUrlState(): UrlState {
   return {
     view: 'dossier',
     doc: null,
+    root: null,
     sel: null,
     open: [],
     hidden: [],
@@ -134,6 +140,11 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
     }
   }
 
+  // Canvas tree root (TE-11) — destination-independent like the rest of
+  // the working-set params, so a dossier round-trip keeps the canvas tree.
+  const rawRoot = params.get('root')
+  if (rawRoot !== null && rawRoot.length > 0) state.root = rawRoot
+
   // Canonical v3 params (sel overrides any legacy mapping).
   const rawSel = params.get('sel')
   if (rawSel !== null && rawSel.length > 0) state.sel = rawSel
@@ -173,7 +184,7 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
- * order (sel, open, hid, arch, z). Defaults are omitted; the default state
+ * order (root, sel, open, hid, arch, z). Defaults are omitted; the default state
  * serializes to "/" (the Workload dossier). Destinations: "/f/<id>" for a
  * facet dossier, "/dag" for the canvas, "/inbox" for the inbox.
  */
@@ -187,6 +198,9 @@ export function serializeState(state: UrlState): string {
           ? `/f/${encodeURIComponent(state.doc)}`
           : '/'
   const parts: string[] = []
+  if (state.root !== null && state.root.length > 0) {
+    parts.push(`root=${encodeURIComponent(state.root)}`)
+  }
   if (state.sel !== null && state.sel.length > 0) {
     parts.push(`sel=${encodeURIComponent(state.sel)}`)
   }
@@ -219,6 +233,7 @@ export type Transition = 'push' | 'replace' | 'none'
  *   * Identical -> none
  *   * view changed (Dossier <-> DAG <-> Inbox) -> push
  *   * doc changed (dossier descent / crumbs) -> push
+ *   * canvas root changed (TE-11 root picker) -> push (switching trees)
  *   * open set changed -> push
  *   * sel / hid / arch / z only -> replace (selection, edge-hiding and zoom
  *     are preferences, not navigation)
@@ -226,6 +241,7 @@ export type Transition = 'push' | 'replace' | 'none'
 export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   const viewChanged = prev.view !== next.view
   const docChanged = prev.doc !== next.doc
+  const rootChanged = prev.root !== next.root
   const openChanged =
     prev.open.length !== next.open.length ||
     prev.open.some((id, i) => next.open[i] !== id)
@@ -239,6 +255,7 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
   if (
     !viewChanged &&
     !docChanged &&
+    !rootChanged &&
     !openChanged &&
     !hiddenChanged &&
     !selChanged &&
@@ -246,6 +263,6 @@ export function classifyTransition(prev: UrlState, next: UrlState): Transition {
     !zoomChanged
   )
     return 'none'
-  if (viewChanged || docChanged || openChanged) return 'push'
+  if (viewChanged || docChanged || rootChanged || openChanged) return 'push'
   return 'replace'
 }

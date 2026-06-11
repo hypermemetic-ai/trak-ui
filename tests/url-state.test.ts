@@ -131,6 +131,7 @@ describe('serializeState', () => {
     const st: UrlState = {
       view: 'dag',
       doc: null,
+      root: null,
       sel: A,
       open: [B, C],
       hidden: [HID_AB],
@@ -140,10 +141,24 @@ describe('serializeState', () => {
     expect(serializeState(st)).toBe(`/dag?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
   })
 
+  test('?root= (TE-11 canvas tree) serializes first and round-trips; null is omitted', () => {
+    expect(serializeState({ ...defaultUrlState(), view: 'dag', root: C })).toBe(
+      `/dag?root=${C}`,
+    )
+    expect(serializeState({ ...defaultUrlState(), view: 'dag', root: C, sel: A })).toBe(
+      `/dag?root=${C}&sel=${A}`,
+    )
+    expect(parseLocation('/dag', `root=${C}`).root).toBe(C)
+    expect(parseLocation('/dag', '').root).toBeNull()
+    // Destination-independent: a dossier URL keeps the canvas tree.
+    expect(parseLocation(`/f/${A}`, `root=${C}`).root).toBe(C)
+  })
+
   test('open joins with literal commas (UUIDs are URL-safe)', () => {
     const st: UrlState = {
       view: 'dag',
       doc: null,
+      root: null,
       sel: null,
       open: [B, C],
       hidden: [],
@@ -157,6 +172,7 @@ describe('serializeState', () => {
     const st: UrlState = {
       view: 'dag',
       doc: null,
+      root: null,
       sel: null,
       open: [],
       hidden: [HID_AB, HID_CB],
@@ -189,10 +205,11 @@ describe('serializeState', () => {
 
   test('round trip: parse(serialize(s)) === s (all destinations)', () => {
     const states: UrlState[] = [
-      { view: 'dag', doc: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
-      { view: 'inbox', doc: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
-      { view: 'dossier', doc: A, sel: B, open: [C], hidden: [HID_AB], showArchived: false, zoom: 1 },
-      { view: 'dossier', doc: null, sel: null, open: [], hidden: [], showArchived: false, zoom: 1 },
+      { view: 'dag', doc: null, root: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
+      { view: 'inbox', doc: null, root: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
+      { view: 'dag', doc: null, root: C, sel: A, open: [B], hidden: [], showArchived: false, zoom: 1 },
+      { view: 'dossier', doc: A, root: B, sel: B, open: [C], hidden: [HID_AB], showArchived: false, zoom: 1 },
+      { view: 'dossier', doc: null, root: null, sel: null, open: [], hidden: [], showArchived: false, zoom: 1 },
     ]
     for (const st of states) {
       const url = serializeState(st)
@@ -206,6 +223,7 @@ describe('classifyTransition', () => {
   const base: UrlState = {
     view: 'dag',
     doc: null,
+    root: null,
     sel: null,
     open: [],
     hidden: [],
@@ -230,6 +248,11 @@ describe('classifyTransition', () => {
     expect(classifyTransition(doss, { ...doss, doc: A })).toBe('push')
     expect(classifyTransition({ ...doss, doc: A }, { ...doss, doc: B })).toBe('push')
     expect(classifyTransition({ ...doss, doc: A }, doss)).toBe('push')
+  })
+
+  test('canvas-root switches push (TE-11: switching trees is navigation)', () => {
+    expect(classifyTransition(base, { ...base, root: C })).toBe('push')
+    expect(classifyTransition({ ...base, root: C }, { ...base, root: null })).toBe('push')
   })
 
   test('expansion changes push (back button walks the working set)', () => {

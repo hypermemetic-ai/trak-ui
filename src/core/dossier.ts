@@ -406,6 +406,46 @@ export function depGroups(
   return groups
 }
 
+// ─── Meta display (TE-11: Portfolio entries carry rich meta_extra) ──────────
+
+/** Meta keys with dedicated affordances elsewhere (or pure noise) — never
+ *  shown in the generic meta row. Both wire and camelized spellings. */
+const META_HIDDEN = new Set([
+  'tenant',
+  'priority',
+  'machine_request',
+  'machineRequest',
+  'tags',
+])
+
+/**
+ * Flatten a facet's meta bag into displayable [key, value] pairs: tags
+ * first (joined), then scalar entries (string/number/boolean) in stable
+ * key order. Null/undefined/empty values and non-scalars are skipped —
+ * the row stays a compact line of facts, not a JSON dump.
+ */
+export function metaEntries(meta: Record<string, unknown>): [string, string][] {
+  const out: [string, string][] = []
+  const tags = meta['tags']
+  if (Array.isArray(tags) && tags.length > 0) {
+    out.push(['tags', tags.map((t) => String(t)).join(', ')])
+  }
+  const keys = Object.keys(meta)
+    .filter((k) => !META_HIDDEN.has(k))
+    .sort()
+  for (const k of keys) {
+    const v = meta[k]
+    if (v === null || v === undefined) continue
+    if (typeof v === 'string') {
+      if (v.trim().length === 0) continue
+      out.push([k, v])
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      out.push([k, String(v)])
+    }
+  }
+  return out
+}
+
 export function hasAnyDeps(g: DepGroups): boolean {
   return (
     g.blockedBy.length > 0 ||

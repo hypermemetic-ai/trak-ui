@@ -45,6 +45,7 @@ import {
   isTerminalStatus,
   neighborhood,
   incidentEdgeKeys,
+  subtreeIds,
   type DagNode,
   type VisibleEdge,
 } from '@core/dag'
@@ -349,6 +350,22 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     return out
   })
 
+  // relates_to edges (TE-11): dimmed, dashed decoration between visible
+  // nodes. Never ranked by the layout, never hover/hide participants —
+  // a separate render path (data-rel-key) so the dep-edge suites' selector
+  // contracts ([data-edge-key]) are untouched.
+  const relPaths = createMemo<{ key: string; d: string }[]>(() => {
+    const lay = layout()
+    const out: { key: string; d: string }[] = []
+    for (const e of store.shownRelates()) {
+      const s = lay.nodes.get(e.aId)?.abs
+      const t = lay.nodes.get(e.bId)?.abs
+      if (!s || !t) continue
+      out.push({ key: e.key, d: bezierRoute(s, t) })
+    }
+    return out
+  })
+
   // Additive highlight only: hovered edges brighten/thicken, everything
   // else keeps its resting style (no cold/dim state).
   const edgeClass = (p: EdgePath): string => {
@@ -378,6 +395,10 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#484f58" />
         </marker>
       </defs>
+      {/* relates_to decoration UNDER the dependency edges */}
+      <For each={relPaths()}>
+        {(p) => <path class="dag-rel-edge" data-rel-key={p.key} d={p.d} />}
+      </For>
       <For each={paths()}>
         {(p) => (
           <g class={edgeClass(p)} data-edge-key={p.key}>
@@ -642,7 +663,9 @@ export function DagView(props: { store: WorkloadStore }) {
 
   const layout = createMemo<DagLayout>(() => {
     layoutEpoch()
-    const idx = props.store.index()
+    // The canvas index is the union re-rooted at the picked tree (TE-11);
+    // with the default (Workload) it is the union index unchanged.
+    const idx = props.store.dagIndex()
     if (!idx) return EMPTY_LAYOUT
     const t0 = performance.now()
     const result = layoutMode(mode()).compute({
@@ -751,21 +774,29 @@ export function DagView(props: { store: WorkloadStore }) {
     return null
   })
 
-  // ── Root as scope (TE-6) ──────────────────────────────────────────────────
-  // The Workload root presents as the scope housing the work — a container
-  // header the dependency-ordered graph hangs under, not just an invisible
-  // top node. Counts summarize the resolution state of the whole subtree.
+  // ── Root as scope (TE-6, root-aware since TE-11) ──────────────────────────
+  // The picked tree's root presents as the scope housing the work — a
+  // container header the dependency-ordered graph hangs under. Counts
+  // summarize the resolution state of THAT root's subtree (the union map
+  // may hold several trees).
   const scopeTitle = (): string => {
-    const rid = props.store.rootId()
-    return (rid && props.store.node(rid)?.title) || 'Workload'
+    const rid = props.store.dagRootId()
+    if (!rid) return 'Workload'
+    return (
+      props.store.node(rid)?.title ||
+      props.store.roots().find((r) => r.id === rid)?.title ||
+      'Workload'
+    )
   }
   const scopeStats = createMemo(() => {
-    const idx = props.store.index()
+    const idx = props.store.dagIndex()
     const out = { total: 0, ready: 0, blocked: 0, done: 0 }
     if (!idx) return out
     const blocked = props.store.blocked()
-    for (const [id, n] of idx.byId) {
-      if (id === idx.rootId) continue
+    const scope = subtreeIds(idx, idx.rootId)
+    for (const id of scope) {
+      const n = idx.byId.get(id)
+      if (!n) continue
       const s = n.status.toLowerCase()
       if (s === 'archived') continue
       out.total++
@@ -775,6 +806,18 @@ export function DagView(props: { store: WorkloadStore }) {
     }
     return out
   })
+
+  // ── Tree root picker (TE-11) ──────────────────────────────────────────────
+  const switchRoot = (rid: string): void => {
+    if (rid === untrack(() => props.store.dagRootId())) return
+    reflow(() => props.store.setDagRoot(rid))
+  }
+  /** The picked tree's subtree is in the union map (loads lazily after a
+   *  switch — the canvas shows a loading note until it lands). */
+  const canvasReady = (): boolean => {
+    const rid = props.store.dagRootId()
+    return !!rid && props.store.loadedRoots().has(rid)
+  }
 
   const ctx: DagCtx = {
     store: props.store,
@@ -801,8 +844,8 @@ export function DagView(props: { store: WorkloadStore }) {
             </Show>
             <Show when={props.store.rootState() === 'missing'}>
               <p>
-                No <strong>Workload</strong> root facet found (looking for a root facet
-                titled “Workload” tagged <code>workload</code>+<code>root</code>).
+                No <strong>Workload</strong> root facet found (looking for a
+                non-archived root facet titled “Workload” in facet.list).
                 Retrying…
               </p>
               <button type="button" onClick={() => void props.store.refresh()}>
@@ -819,9 +862,23 @@ export function DagView(props: { store: WorkloadStore }) {
         }
       >
         <div class="dag-stage">
-          <header class="dag-scope" data-scope-id={props.store.rootId() ?? ''}>
+          <header class="dag-scope" data-scope-id={props.store.dagRootId() ?? ''}>
             <span class="dag-scope-label">scope</span>
             <span class="dag-scope-title">{scopeTitle()}</span>
+            {/* Tree root picker (TE-11): every non-archived root, Workload
+                default. Switching lazy-loads the tree. */}
+            <Show when={props.store.roots().length > 1}>
+              <select
+                class="dag-root-pick"
+                title="pick which tree the canvas shows"
+                value={props.store.dagRootId() ?? ''}
+                onChange={(e) => switchRoot(e.currentTarget.value)}
+              >
+                <For each={props.store.roots()}>
+                  {(r) => <option value={r.id}>{r.title}</option>}
+                </For>
+              </select>
+            </Show>
             <span class="dag-scope-stats">
               {scopeStats().total} items · {scopeStats().ready} ready ·{' '}
               {scopeStats().blocked} blocked · {scopeStats().done} done
@@ -917,6 +974,9 @@ export function DagView(props: { store: WorkloadStore }) {
               ⤢ fit
             </button>
           </div>
+          <Show when={!canvasReady()}>
+            <div class="dag-root-loading meta">loading {scopeTitle()}…</div>
+          </Show>
           <div
             class={`dag-scroll ${panning() ? 'panning' : spaceHeld() ? 'pannable' : ''}`}
             ref={scrollRef}

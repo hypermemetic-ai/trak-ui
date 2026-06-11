@@ -779,3 +779,98 @@ describe('presentation helpers', () => {
     expect(isUrgent({})).toBe(false)
   })
 })
+
+// ─── TE-11: multi-root union helpers ────────────────────────────────────────
+
+import {
+  rerootIndex,
+  subtreeIds,
+  pruneOpenMulti,
+  visibleRelatesEdges,
+} from '../src/core/dag'
+
+/** Two-tree union fixture: the workload fixture plus a second root
+ *  (portfolio) with two entries, one of which has a child. */
+const union = (): DagNode[] => [
+  ...fixture(),
+  node({ id: 'pf', title: 'Portfolio' }),
+  node({ id: 'p1', parentId: 'pf' }),
+  node({ id: 'p2', parentId: 'pf' }),
+  node({ id: 'p2a', parentId: 'p2' }),
+]
+
+describe('rerootIndex (TE-11)', () => {
+  test('same root returns the same index object (memo-friendly)', () => {
+    const idx = buildIndex(union(), ROOT)
+    expect(rerootIndex(idx, ROOT)).toBe(idx)
+  })
+
+  test('re-rooting steers the visibility walk without rebuilding', () => {
+    const idx = buildIndex(union(), ROOT)
+    const pidx = rerootIndex(idx, 'pf')
+    expect(pidx.byId).toBe(idx.byId)
+    expect(visibleIds(pidx, new Set(), false)).toEqual(new Set(['p1', 'p2']))
+    expect(visibleIds(idx, new Set(), false)).toEqual(new Set(['a', 'b']))
+  })
+})
+
+describe('subtreeIds (TE-11)', () => {
+  test('all descendants of a root, the root excluded', () => {
+    const idx = buildIndex(union(), ROOT)
+    expect(subtreeIds(idx, 'pf')).toEqual(new Set(['p1', 'p2', 'p2a']))
+    expect(subtreeIds(idx, ROOT)).toEqual(
+      new Set(['a', 'b', 'arch', 'a1', 'a2', 'a1x', 'b1', 'archChild']),
+    )
+  })
+
+  test('leaf root yields the empty set', () => {
+    const idx = buildIndex(union(), ROOT)
+    expect(subtreeIds(idx, 'p1')).toEqual(new Set())
+  })
+})
+
+describe('pruneOpenMulti (TE-11)', () => {
+  test('an open id survives if visible under ANY loaded root', () => {
+    const idx = buildIndex(union(), ROOT)
+    // 'a' is a workload container; 'p2' a portfolio container. Pruning
+    // against both roots keeps both; against workload only drops 'p2'.
+    expect(pruneOpenMulti(idx, [ROOT, 'pf'], ['a', 'p2'], false)).toEqual(['a', 'p2'])
+    expect(pruneOpenMulti(idx, [ROOT], ['a', 'p2'], false)).toEqual(['a'])
+  })
+
+  test('archived prunes and leaf ids still drop, order preserved', () => {
+    const idx = buildIndex(union(), ROOT)
+    expect(pruneOpenMulti(idx, [ROOT, 'pf'], ['p2', 'arch', 'a', 'b1'], false)).toEqual([
+      'p2',
+      'a',
+    ])
+  })
+})
+
+describe('visibleRelatesEdges (TE-11)', () => {
+  const rel = (fromId: string, toId: string): DagEdge => ({
+    fromId,
+    toId,
+    kind: 'relates_to',
+  })
+
+  test('relates_to with both ends visible, deduped per unordered pair', () => {
+    const edges: DagEdge[] = [
+      rel('a', 'b'),
+      rel('b', 'a'), // reverse duplicate
+      rel('a', 'a1'), // a1 not visible (a collapsed)
+      { fromId: 'a', toId: 'b', kind: 'depends_on' }, // wrong kind
+      rel('a', 'a'), // self loop
+    ]
+    const vis = new Set(['a', 'b'])
+    expect(visibleRelatesEdges(edges, vis)).toEqual([{ key: 'a~b', aId: 'a', bId: 'b' }])
+  })
+
+  test('cross-root relates_to qualifies only when both ends are visible', () => {
+    const edges = [rel('a', 'p1')]
+    expect(visibleRelatesEdges(edges, new Set(['a']))).toEqual([])
+    expect(visibleRelatesEdges(edges, new Set(['a', 'p1']))).toEqual([
+      { key: 'a~p1', aId: 'a', bId: 'p1' },
+    ])
+  })
+})

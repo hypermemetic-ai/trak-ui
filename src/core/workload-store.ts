@@ -1,24 +1,35 @@
-// Reactive store for the Workload execution DAG — the app's only view.
+// Reactive store for the trak facet forest — every non-archived root,
+// Workload first-class (TE-11: "I would like workload in trak to actually
+// show everything").
 //
-// Owns: root discovery, the flat facet map for the Workload subtree, the
-// depends_on edge list, the expansion set, the selection, the archived
-// filter, per-facet note counts, and all user-gesture writes (notes,
-// machine-request meta, archive).
+// Owns: root discovery (facet.list), the flat facet map (a UNION across
+// every loaded root's subtree), the edge list, the expansion set, the
+// selection, the canvas tree root, the archived filter, per-facet note
+// counts, and all user-gesture writes (notes, machine-request meta,
+// archive).
 //
 // Data loading strategy (mind RPC counts — the inbox work proved memoized
 // patterns at 456 facets):
-//   * ONE facet.grep("", parent_id=root) call returns the ENTIRE subtree as
+//   * Root discovery is ONE facet.list(null) call — root summaries with
+//     status + child_count. Archived roots are excluded (they stay behind
+//     nothing: dead trees don't load).
+//   * The Workload subtree loads EAGERLY at boot exactly as before: ONE
+//     facet.grep("", parent_id=root) call returns the ENTIRE subtree as
 //     full facets (title, status, parentId, meta incl. the machine_request
-//     bag, body). One RPC instead of a facet.list walk that returns
-//     summaries WITHOUT meta and would still need a get() per node for the
-//     badges. Rendering stays progressive (boxes materialize on expand);
-//     loading is bulk.
+//     bag, body). The boot path gained only the (cheaper-than-the-old
+//     grep-discovery) list call.
+//   * Every OTHER root loads LAZILY on first use (navigator expand, dossier
+//     visit, canvas root switch) via the same one-grep-per-root bulk load,
+//     merged into the union map. Lazy-load over one combined fetch keeps
+//     the Workload home exactly as fast as the single-root app.
 //   * depends_on edges via facet.links(id, "out") per subtree node, run
 //     through a small concurrency pool over the multiplexed WS. Fired in
-//     the background after the tree paints; edges fade in.
+//     the background after the tree paints; edges fade in. Lazy root loads
+//     append their nodes' edges to the union list.
 //   * note counts via discuss.list(id, limit=1) — comment_list carries
 //     `total` — fetched lazily for nodes the user can currently see.
-//   * No polling: a manual refresh re-runs the bulk load.
+//   * No polling: a manual refresh re-runs root discovery + the bulk load
+//     for every root that was already loaded.
 //
 // URL sync: hydrates from window.location on construction, writes back via
 // pushState (open-set changes = navigation) / replaceState (sel, hid, arch, z); a
@@ -43,14 +54,18 @@ import {
   blockedIds,
   visibleIds,
   visibleEdges,
-  pruneOpen,
+  visibleRelatesEdges,
+  pruneOpenMulti,
+  rerootIndex,
   chainOf,
   ancestorsToReveal,
   type DagNode,
   type DagEdge,
   type DagIndex,
   type VisibleEdge,
+  type RelatesEdge,
 } from './dag'
+import { liveRoots, pickWorkloadRootId, orderRoots, type RootSummary } from './roots'
 import {
   parseLocation,
   serializeState,
@@ -69,18 +84,46 @@ export interface WorkloadStore {
   session: SessionStore
 
   rootState: Accessor<RootState>
+  /** The WORKLOAD root id (the home tree). */
   rootId: Accessor<string | null>
   loadError: Accessor<string | null>
   loading: Accessor<boolean>
   /** Edge fetch still in flight (tree already painted). */
   edgesLoading: Accessor<boolean>
 
+  // ── Multi-root surface (TE-11) ───────────────────────────────────────────
+  /** Every non-archived root, Workload first (facet.list summaries). */
+  roots: Accessor<RootSummary[]>
+  /** Roots whose subtrees are in the union map. */
+  loadedRoots: Accessor<Set<string>>
+  /** Roots with a subtree fetch in flight. */
+  loadingRoots: Accessor<Set<string>>
+  /** Load a root's subtree on first use (idempotent; concurrent-safe). */
+  ensureRoot: (rootId: string) => Promise<void>
+  /** Deep-link support: resolve an unknown facet's containing root (walking
+   *  parent ids over RPC) and load that root's subtree. */
+  ensureDossierContext: (id: string) => Promise<void>
+  /** The canvas tree root override (null = Workload, the default). */
+  dagRoot: Accessor<string | null>
+  /** The canvas tree root, resolved (dagRoot ?? rootId). */
+  dagRootId: Accessor<string | null>
+  /** Switch the canvas tree (normalizes Workload back to null, lazy-loads
+   *  the target root). */
+  setDagRoot: (rootId: string | null) => void
+  /** The root facet containing `id` in the loaded union (null if unknown). */
+  rootOf: (id: string) => string | null
+
+  /** UNION index over every loaded root (rootId = the Workload root). */
   index: Accessor<DagIndex | null>
+  /** The union index re-rooted at the canvas tree root. */
+  dagIndex: Accessor<DagIndex | null>
   edges: Accessor<DagEdge[]>
-  /** Ids visible on the canvas given open + archived filter. */
+  /** Ids visible on the canvas given the canvas root + open + archived. */
   visible: Accessor<Set<string>>
   /** depends_on edges with both endpoints visible, minus hidden ones. */
   shownEdges: Accessor<VisibleEdge[]>
+  /** relates_to edges with both endpoints visible — dimmed decoration. */
+  shownRelates: Accessor<RelatesEdge[]>
   /** Ids with at least one OPEN dependency (TE-6 resolution order):
    *  a depends_on target that is not terminal (done/superseded/canceled).
    *  Everything else with a non-terminal status reads as ready/next. */
@@ -153,9 +196,9 @@ export interface WorkloadStore {
   hydrateFromLocation: (pathname: string, search: string) => void
 }
 
-/** Discover the Workload root at runtime: grep title "Workload", demand the
- *  workload tag on a non-archived root facet. Never hardcoded in code — an
- *  env override (VITE_WORKLOAD_ROOT) is the only shortcut. */
+/** Discover roots at runtime via facet.list; the Workload root is the
+ *  non-archived root titled "Workload" (core/roots.ts). Never hardcoded in
+ *  code — an env override (VITE_WORKLOAD_ROOT) is the only shortcut. */
 const ENV_ROOT: string | null =
   (typeof import.meta !== 'undefined' &&
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WORKLOAD_ROOT) ||
@@ -196,6 +239,10 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
 
   const [rootState, setRootState] = createSignal<RootState>('discovering')
   const [rootId, setRootId] = createSignal<string | null>(null)
+  const [roots, setRoots] = createSignal<RootSummary[]>([])
+  const [loadedRoots, setLoadedRoots] = createSignal<Set<string>>(new Set())
+  const [loadingRoots, setLoadingRoots] = createSignal<Set<string>>(new Set())
+  const [dagRootRaw, setDagRootRaw] = createSignal<string | null>(initial.root)
   const [loadError, setLoadError] = createSignal<string | null>(null)
   const [loading, setLoading] = createSignal(false)
   const [edgesLoading, setEdgesLoading] = createSignal(false)
@@ -218,13 +265,25 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     if (!rid) return null
     // Edges fold sibling depends_on topology into childrenOf order (TE-6);
     // before they land (background fetch) the order is plain createdAt.
+    // The map is the UNION across every loaded root — childrenOf/byId are
+    // root-agnostic, rootId steers the default (Workload) walks.
     return buildIndex([...facets().values()], rid, edges())
+  })
+
+  // The canvas tree root (TE-11): the dagRoot override, Workload otherwise.
+  const dagRootId = createMemo<string | null>(() => dagRootRaw() ?? rootId())
+
+  const dagIndex = createMemo<DagIndex | null>(() => {
+    const idx = index()
+    const rid = dagRootId()
+    if (!idx || !rid) return null
+    return rerootIndex(idx, rid)
   })
 
   const openSet = createMemo(() => new Set(open()))
 
   const visible = createMemo<Set<string>>(() => {
-    const idx = index()
+    const idx = dagIndex()
     if (!idx) return new Set<string>()
     return visibleIds(idx, openSet(), showArchived())
   })
@@ -237,11 +296,14 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const blocked = createMemo<Set<string>>(() => blockedIds(facets(), edges()))
 
   const shownEdges = createMemo<VisibleEdge[]>(() => {
-    const idx = index()
+    const idx = dagIndex()
     if (!idx) return []
     const hid = hiddenSet()
     return visibleEdges(idx, edges(), visible()).filter((e) => !hid.has(e.key))
   })
+
+  // relates_to edges between visible nodes — dimmed decoration (TE-11).
+  const shownRelates = createMemo<RelatesEdge[]>(() => visibleRelatesEdges(edges(), visible()))
 
   // ── Hidden edges (click an edge to hide it; ?hid= persists) ─────────────
   // Hiding affects RENDERING only — the layout still ranks with the full
@@ -259,45 +321,51 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
 
   // ── Root discovery + bulk load ───────────────────────────────────────────
 
-  const discoverRoot = async (): Promise<string | null> => {
-    if (ENV_ROOT) return ENV_ROOT
-    for await (const ev of conn.facet.grep('^Workload', null, null) as AsyncGenerator<TrakEvent>) {
-      if (ev.type === 'search_result') {
-        const f = ev.facet
-        const tags = (f.meta?.tags ?? []) as string[]
-        if (
-          !f.parentId &&
-          f.status.toLowerCase() !== 'archived' &&
-          tags.includes('workload') &&
-          tags.includes('root')
-        ) {
-          return f.id
-        }
+  /** ONE facet.list(null) call: every root as a summary with status +
+   *  child_count. Archived roots are dropped here — dead trees don't load. */
+  const discoverRoots = async (): Promise<RootSummary[]> => {
+    const all: RootSummary[] = []
+    for await (const ev of conn.facet.list(null) as AsyncGenerator<TrakEvent>) {
+      if (ev.type === 'facet_summary') {
+        all.push({ id: ev.id, title: ev.title, status: ev.status, childCount: ev.childCount })
       }
     }
-    return null
+    return liveRoots(all)
   }
 
-  const loadSubtree = async (rid: string): Promise<void> => {
-    const next = new Map<string, DagNode>()
+  /** ONE grep per root: the entire subtree (root facet included) as full
+   *  facets. */
+  const fetchSubtree = async (rid: string): Promise<Map<string, DagNode>> => {
+    const out = new Map<string, DagNode>()
     for await (const ev of conn.facet.grep('', rid, null) as AsyncGenerator<TrakEvent>) {
       if (ev.type === 'search_result') {
         const n = facetToNode(ev.facet)
-        next.set(n.id, n)
+        out.set(n.id, n)
       }
     }
-    setFacets(next)
-    // Drop open/selected entries that no longer resolve.
-    const idx = untrack(index)
-    if (idx) setOpen(pruneOpen(idx, untrack(open), untrack(showArchived)))
+    return out
   }
 
-  const loadEdges = async (rid: string): Promise<void> => {
+  const pruneOpenNow = (): void => {
+    const idx = untrack(index)
+    if (!idx) return
+    const ridSet = [untrack(dagRootId), ...untrack(loadedRoots)].filter(
+      (r): r is string => !!r,
+    )
+    setOpen(pruneOpenMulti(idx, [...new Set(ridSet)], untrack(open), untrack(showArchived)))
+  }
+
+  /** Fetch outgoing links for `ids` and merge ('append') or replace the
+   *  edge list. Lazy root loads append; refresh replaces wholesale. */
+  const loadEdgesFor = async (ids: readonly string[], mode: 'replace' | 'append'): Promise<void> => {
     setEdgesLoading(true)
     try {
-      const ids = [...untrack(facets).keys()].filter((id) => id !== rid)
       const found: DagEdge[] = []
-      const seen = new Set<string>()
+      const seen = new Set<string>(
+        mode === 'append'
+          ? untrack(edges).map((e) => `${e.fromId}|${e.kind}|${e.toId}`)
+          : [],
+      )
       await pool(ids, 8, async (id) => {
         try {
           for await (const ev of conn.facet.links(id, 'outgoing', null) as AsyncGenerator<TrakEvent>) {
@@ -313,10 +381,50 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
           // Per-facet links() failure is non-fatal.
         }
       })
-      setEdges(found)
+      setEdges((prev) => (mode === 'append' ? [...prev, ...found] : found))
     } finally {
       setEdgesLoading(false)
     }
+  }
+
+  // ── Lazy per-root loading (TE-11) ─────────────────────────────────────────
+  // Chosen over one combined multi-tree fetch: the Workload boot path stays
+  // exactly one grep (not slower), and the Portfolio's 66 entries / the spec
+  // registry's docs cost nothing until first visited.
+  const inFlightRoots = new Map<string, Promise<void>>()
+
+  const ensureRoot = (rid: string): Promise<void> => {
+    if (untrack(loadedRoots).has(rid)) return Promise.resolve()
+    const existing = inFlightRoots.get(rid)
+    if (existing) return existing
+    const p = (async () => {
+      setLoadingRoots((s) => new Set(s).add(rid))
+      try {
+        const m = await fetchSubtree(rid)
+        if (m.size === 0) return // unknown/empty root — nothing to merge
+        setFacets((prev) => {
+          const next = new Map(prev)
+          for (const [k, v] of m) next.set(k, v)
+          return next
+        })
+        setLoadedRoots((prev) => new Set(prev).add(rid))
+        // Edges for the new subtree land in the background, appended.
+        void loadEdgesFor([...m.keys()], 'append')
+      } catch (err) {
+        // Non-fatal: the navigator section just stays unloaded; a retry is
+        // another expand/visit away.
+        console.error('[trak/store] root load failed:', rid, err)
+      } finally {
+        setLoadingRoots((s) => {
+          const n = new Set(s)
+          n.delete(rid)
+          return n
+        })
+        inFlightRoots.delete(rid)
+      }
+    })()
+    inFlightRoots.set(rid, p)
+    return p
   }
 
   let refreshSeq = 0
@@ -325,18 +433,43 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     setLoading(true)
     setLoadError(null)
     try {
-      const rid = untrack(rootId) ?? (await discoverRoot())
+      const live = await discoverRoots()
       if (seq !== refreshSeq) return
-      if (!rid) {
+      const wl = ENV_ROOT ?? pickWorkloadRootId(live)
+      if (!wl) {
         setRootState('missing')
         return
       }
-      setRootId(rid)
-      await loadSubtree(rid)
-      if (seq !== refreshSeq) return
+      setRoots(orderRoots(live, wl))
+      setRootId(wl)
+      // Reload every root that was already loaded (plus Workload) so a
+      // refresh refreshes what the user can currently see — never less.
+      const keep = [...untrack(loadedRoots)].filter(
+        (r) => r === wl || live.some((s) => s.id === r),
+      )
+      const want = [...new Set([wl, ...keep])]
+      const next = new Map<string, DagNode>()
+      for (const rid of want) {
+        const m = await fetchSubtree(rid)
+        if (seq !== refreshSeq) return
+        // A successful subtree grep ALWAYS contains the root facet itself —
+        // an empty map means the stream died mid-flight (e.g. the socket
+        // cycled under it). Keep the previous tree instead of wiping it.
+        if (m.size === 0) {
+          throw new Error(`tree fetch for ${rid} returned nothing — keeping the loaded tree`)
+        }
+        for (const [k, v] of m) next.set(k, v)
+      }
+      setFacets(next)
+      setLoadedRoots(new Set(want))
       setRootState('ready')
+      // Drop open/selected entries that no longer resolve.
+      pruneOpenNow()
       // Edges land in the background — tree paints first.
-      void loadEdges(rid)
+      void loadEdgesFor([...next.keys()], 'replace')
+      // A deep-linked canvas root (?root=) loads lazily after the home tree.
+      const want2 = untrack(dagRootRaw)
+      if (want2 && want2 !== wl) void ensureRoot(want2)
     } catch (err) {
       if (seq !== refreshSeq) return
       setLoadError(err instanceof Error ? err.message : String(err))
@@ -357,6 +490,66 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       await new Promise((r) => setTimeout(r, 15_000))
     }
   })()
+
+  // ── Canvas tree root (TE-11) ──────────────────────────────────────────────
+  const setDagRoot = (rid: string | null): void => {
+    const wl = untrack(rootId)
+    const norm = rid && rid !== wl ? rid : null
+    setDagRootRaw(norm)
+    if (norm) void ensureRoot(norm)
+  }
+
+  // A deep link may carry ?root=<the workload id> — normalize to null once
+  // discovery names the Workload root, so the default round-trips to /dag.
+  createEffect(() => {
+    const wl = rootId()
+    if (wl && dagRootRaw() === wl) setDagRootRaw(null)
+  })
+
+  /** The root facet containing `id` in the loaded union (cycle-safe). */
+  const rootOf = (id: string): string | null => {
+    const idx = untrack(index)
+    if (!idx) return null
+    const seen = new Set<string>()
+    let cur = idx.byId.get(id)
+    while (cur) {
+      if (!cur.parentId) return cur.id
+      if (seen.has(cur.id)) return null
+      seen.add(cur.id)
+      cur = idx.byId.get(cur.parentId)
+    }
+    return null
+  }
+
+  // ── Deep-link context (TE-11): /f/<id> into an unloaded root ─────────────
+  // Walk parent ids over RPC until a root, then load that root's subtree so
+  // the dossier gets its children/context/crumbs — not just the lone facet.
+  const fetchParentLink = async (
+    id: string,
+  ): Promise<{ id: string; parentId: string | null } | null> => {
+    for await (const ev of conn.facet.get(id) as AsyncGenerator<TrakEvent>) {
+      if (ev.type === 'facet_detail') {
+        return { id: ev.facet.id, parentId: ev.facet.parentId ?? null }
+      }
+      if (ev.type === 'error') return null
+    }
+    return null
+  }
+
+  const ensureDossierContext = async (id: string): Promise<void> => {
+    if (untrack(facets).has(id)) return
+    let cur = id
+    for (let hop = 0; hop < 32; hop++) {
+      const f = await fetchParentLink(cur)
+      if (!f) return
+      if (!f.parentId) {
+        // `cur` is a root. Load it unless it's the Workload (boot owns that).
+        if (f.id !== untrack(rootId)) await ensureRoot(f.id)
+        return
+      }
+      cur = f.parentId
+    }
+  }
 
   // ── Note counts (lazy, memoized) ─────────────────────────────────────────
   const countsInFlight = new Set<string>()
@@ -394,6 +587,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const currentUrlState = (): UrlState => ({
     view: view(),
     doc: doc(),
+    root: dagRootRaw(),
     sel: selected(),
     open: open(),
     hidden: hiddenEdges(),
@@ -435,12 +629,16 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     batch(() => {
       setView(next.view)
       setDoc(next.doc)
+      setDagRootRaw(next.root && next.root !== untrack(rootId) ? next.root : null)
       setSelected(next.sel)
       setOpen(next.open)
       setHiddenEdges(next.hidden)
       setShowArchived(next.showArchived)
       setZoomRaw(next.zoom)
     })
+    // Popstate onto a non-Workload canvas root: make sure its tree is here.
+    const r = untrack(dagRootRaw)
+    if (r) void ensureRoot(r)
     queueMicrotask(() => {
       suppressUrlWrite = false
     })
@@ -457,7 +655,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   // current selection doesn't fight the user.
   let lastRevealedSel: string | null = null
   createEffect(() => {
-    const idx = index()
+    const idx = dagIndex()
     const sel = selected()
     if (!idx || !sel || sel === lastRevealedSel) return
     // The index exists before the bulk load lands (rootId set, facets
@@ -508,10 +706,14 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   }
 
   // ── Cross-navigation (inbox/dossier -> DAG) ──────────────────────────────
+  // The canvas follows the facet's TREE (TE-11): jumping to a Portfolio
+  // entry switches the canvas root so the selection is actually visible.
   const openInDag = (id: string): void => {
+    const owner = rootOf(id)
     batch(() => {
       setView('dag')
       setSelected(id)
+      if (owner) setDagRoot(owner)
     })
   }
 
@@ -574,10 +776,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       if (ev.type === 'error') throw errorFromTrakEvent(ev)
     }
     // If the archived subtree contained open boxes / the selection, prune.
-    const idx = untrack(index)
-    if (idx && !untrack(showArchived)) {
-      setOpen(pruneOpen(idx, untrack(open), false))
-    }
+    if (!untrack(showArchived)) pruneOpenNow()
   }
 
   return {
@@ -587,10 +786,21 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     loadError,
     loading,
     edgesLoading,
+    roots,
+    loadedRoots,
+    loadingRoots,
+    ensureRoot,
+    ensureDossierContext,
+    dagRoot: dagRootRaw,
+    dagRootId,
+    setDagRoot,
+    rootOf,
     index,
+    dagIndex,
     edges,
     visible,
     shownEdges,
+    shownRelates,
     blocked,
     view,
     setView,

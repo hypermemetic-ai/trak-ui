@@ -392,3 +392,46 @@ describe('layoutScopeDag', () => {
     expect(d).toContain('Q10,10')
   })
 })
+
+// ─── TE-11: dossier meta row ────────────────────────────────────────────────
+
+import { metaEntries } from '../src/core/dossier'
+
+describe('metaEntries (TE-11)', () => {
+  test('tags first (joined), then scalars in stable key order', () => {
+    expect(
+      metaEntries({
+        repo: 'plexus-substrate',
+        active: true,
+        tags: ['entry-point', 'rust'],
+        branch: 'main',
+      }),
+    ).toEqual([
+      ['tags', 'entry-point, rust'],
+      ['active', 'true'],
+      ['branch', 'main'],
+      ['repo', 'plexus-substrate'],
+    ])
+  })
+
+  test('hidden keys, null/empty values, and non-scalars are skipped', () => {
+    expect(
+      metaEntries({
+        tenant: 'hypermemetic',
+        priority: 'urgent',
+        machineRequest: true,
+        machine_request: true,
+        supersededBy: null,
+        note: '   ',
+        bag: { nested: true },
+        list: [1, 2],
+        count: 3,
+      }),
+    ).toEqual([['count', '3']])
+  })
+
+  test('empty meta yields no row', () => {
+    expect(metaEntries({})).toEqual([])
+    expect(metaEntries({ tags: [] })).toEqual([])
+  })
+})

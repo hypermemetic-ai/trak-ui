@@ -37,11 +37,13 @@ import {
   depGroups,
   hasAnyDeps,
   contextScope,
+  metaEntries,
   type StatusGroup,
   type DepRef,
   type ScopeDagEdge,
   type ScopeDagLayout,
 } from '@core/dossier'
+import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 import { NotesThread } from './NotesThread'
@@ -295,6 +297,13 @@ export function DossierView(props: {
   // The document: ?doc from the URL, the Workload root when absent.
   const docId = (): string | null => props.store.doc() ?? props.store.rootId()
   const isRoot = (): boolean => docId() !== null && docId() === props.store.rootId()
+  /** Any tree root's dossier (Workload OR another root) — roots skip the
+   *  context section, the work toggles, and the archive affordance. */
+  const isRootDoc = (): boolean => {
+    if (isRoot()) return true
+    const f = facet()
+    return !!f && !f.parentId
+  }
 
   // ── Fallback fetch for facets outside the loaded subtree (deep links) ────
   const [fetched, setFetched] = createSignal<DagNode | null>(null)
@@ -314,6 +323,10 @@ export function DossierView(props: {
     setFetchError(null)
     if (!id || props.store.node(id)) return
     let cancelled = false
+    // Deep link into an unloaded root (TE-11): resolve the containing root
+    // and load its subtree in the background — the dossier upgrades from
+    // the lone fetched facet to full children/context/crumbs when it lands.
+    void props.store.ensureDossierContext(id)
     void (async () => {
       try {
         for await (const ev of props.conn.facet.get(id) as AsyncGenerator<TrakEvent>) {
@@ -410,8 +423,8 @@ export function DossierView(props: {
     const counts = { active: 0, queued: 0, done: 0, closed: 0, partial: 0 }
     const idx = props.store.index()
     if (!idx) return counts
-    for (const [id, n] of idx.byId) {
-      if (id === idx.rootId) continue
+    for (const n of idx.byId.values()) {
+      if (!n.parentId) continue // tree roots are containers, not work
       counts[statusGroup(n.status)] += 1
     }
     return counts
@@ -526,18 +539,54 @@ export function DossierView(props: {
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  // ── Navigator (Workload root → scopes) ────────────────────────────────────
-  const [navCollapsed, setNavCollapsed] = createSignal(false)
+  // ── Navigator (every non-archived root → its scopes; TE-11) ──────────────
+  // Per-root expansion overrides; the default is Workload-open, others
+  // collapsed. First expansion of a non-Workload root lazy-loads its tree.
+  const [navOverrides, setNavOverrides] = createSignal<Map<string, boolean>>(new Map())
+  const navExpanded = (rid: string): boolean =>
+    navOverrides().get(rid) ?? rid === props.store.rootId()
+  const toggleNavRoot = (rid: string): void => {
+    const want = !navExpanded(rid)
+    setNavOverrides((prev) => new Map(prev).set(rid, want))
+    if (want) void props.store.ensureRoot(rid)
+  }
+
   const rootTitle = (): string => {
     const rid = props.store.rootId()
     return (rid && props.store.node(rid)?.title) || 'Workload'
   }
-  const navItems = createMemo<DagNode[]>(() => {
+
+  const navItemsFor = (rid: string): DagNode[] => {
     const idx = props.store.index()
-    const rid = props.store.rootId()
-    if (!idx || !rid) return []
+    if (!idx) return []
     return renderableChildren(idx, rid, props.store.showArchived())
+  }
+
+  /** Scope count for a root: live children when loaded, the facet.list
+   *  summary count before that. */
+  const rootCount = (r: RootSummary): number =>
+    props.store.loadedRoots().has(r.id) ? navItemsFor(r.id).length : r.childCount
+
+  const otherRoots = createMemo<RootSummary[]>(() =>
+    props.store.roots().filter((r) => r.id !== props.store.rootId()),
+  )
+
+  // ── Meta row (TE-11: Portfolio entries carry rich meta_extra) ─────────────
+  const metaRow = createMemo<[string, string][]>(() =>
+    metaEntries((facet()?.meta ?? {}) as Record<string, unknown>),
+  )
+
+  // ── Crumbs are root-aware (TE-11) ─────────────────────────────────────────
+  // chainOf excludes the WORKLOAD root (it is index.rootId) but includes
+  // any other tree's root as the chain head — that head becomes the crumb
+  // head; Workload remains the implicit head for its own tree.
+  const docRootHead = createMemo<DagNode | null>(() => {
+    const head = chain()[0]
+    return head && !head.parentId ? head : null
   })
+  const crumbTail = createMemo<DagNode[]>(() =>
+    docRootHead() ? chain().slice(1) : chain(),
+  )
 
   const DepRefs = (p: { verb: string; refs: DepRef[] }) => (
     <Show when={p.refs.length > 0}>
@@ -583,47 +632,70 @@ export function DossierView(props: {
       {/* ── Slim navigator ─────────────────────────────────────────────── */}
       <aside class="dossier-nav">
         <nav class="dossier-nav-tree">
-          <div class={`dossier-nav-root ${navCollapsed() ? 'collapsed' : ''}`}>
-            <div class="dossier-nav-root-head">
-              <button
-                type="button"
-                class="dossier-nav-chev"
-                aria-label={navCollapsed() ? 'expand' : 'collapse'}
-                onClick={() => setNavCollapsed(!navCollapsed())}
+          <For each={props.store.roots()}>
+            {(r) => (
+              <div
+                class={`dossier-nav-root ${navExpanded(r.id) ? '' : 'collapsed'}`}
+                data-root-id={r.id}
               >
-                ▼
-              </button>
-              <button
-                type="button"
-                class={`dossier-nav-root-name ${isRoot() ? 'active' : ''}`}
-                onClick={() => go(null)}
-              >
-                {codeOf(rootTitle())}
-              </button>
-              <span class="dossier-nav-count">{navItems().length}</span>
-            </div>
-            <Show when={!navCollapsed()}>
-              <div class="dossier-nav-items">
-                <For each={navItems()}>
-                  {(n) => (
-                    <button
-                      type="button"
-                      class={`dossier-nav-item ${docId() === n.id ? 'active' : ''}`}
-                      data-nav-id={n.id}
-                      title={n.title}
-                      onClick={() => go(n.id)}
+                <div class="dossier-nav-root-head">
+                  <button
+                    type="button"
+                    class="dossier-nav-chev"
+                    aria-label={navExpanded(r.id) ? 'collapse' : 'expand'}
+                    onClick={() => toggleNavRoot(r.id)}
+                  >
+                    ▼
+                  </button>
+                  <button
+                    type="button"
+                    class={`dossier-nav-root-name ${docId() === r.id ? 'active' : ''}`}
+                    title={r.title}
+                    onClick={() => {
+                      void props.store.ensureRoot(r.id)
+                      go(r.id)
+                    }}
+                  >
+                    {codeOf(r.title)}
+                  </button>
+                  <span class="dossier-nav-count">{rootCount(r)}</span>
+                </div>
+                <Show when={navExpanded(r.id)}>
+                  <div class="dossier-nav-items">
+                    <Show
+                      when={props.store.loadedRoots().has(r.id)}
+                      fallback={
+                        <div class="dossier-nav-loading">
+                          {props.store.loadingRoots().has(r.id) ? 'loading…' : ''}
+                        </div>
+                      }
                     >
-                      <span class="dossier-dot" style={{ background: statusHex(n.status) }} />
-                      <span class="dossier-nav-label">{codeOf(n.title)}</span>
-                      <Show when={subCount(n.id) > 0}>
-                        <span class="dossier-nav-kids">{subCount(n.id)}</span>
-                      </Show>
-                    </button>
-                  )}
-                </For>
+                      <For each={navItemsFor(r.id)}>
+                        {(n) => (
+                          <button
+                            type="button"
+                            class={`dossier-nav-item ${docId() === n.id ? 'active' : ''}`}
+                            data-nav-id={n.id}
+                            title={n.title}
+                            onClick={() => go(n.id)}
+                          >
+                            <span
+                              class="dossier-dot"
+                              style={{ background: statusHex(n.status) }}
+                            />
+                            <span class="dossier-nav-label">{codeOf(n.title)}</span>
+                            <Show when={subCount(n.id) > 0}>
+                              <span class="dossier-nav-kids">{subCount(n.id)}</span>
+                            </Show>
+                          </button>
+                        )}
+                      </For>
+                    </Show>
+                  </div>
+                </Show>
               </div>
-            </Show>
-          </div>
+            )}
+          </For>
         </nav>
         <div class="dossier-filters">
           <div class="dossier-filters-label">Status filter</div>
@@ -676,18 +748,30 @@ export function DossierView(props: {
                 {/* breadcrumbs */}
                 <nav class="dossier-crumbs">
                   <Show
-                    when={!isRoot()}
-                    fallback={<span class="here">{codeOf(rootTitle())}</span>}
+                    when={!isRootDoc()}
+                    fallback={
+                      <span class="here">{codeOf(facet()?.title ?? rootTitle())}</span>
+                    }
                   >
-                    <button type="button" class="crumb" onClick={() => go(null)}>
-                      {codeOf(rootTitle())}
+                    {/* Crumb head: the document's OWN tree root (TE-11) —
+                        Workload for its tree, the spec/portfolio root for
+                        theirs. */}
+                    <button
+                      type="button"
+                      class="crumb"
+                      onClick={() => {
+                        const head = docRootHead()
+                        go(head ? head.id : null)
+                      }}
+                    >
+                      {codeOf(docRootHead()?.title ?? rootTitle())}
                     </button>
-                    <For each={chain()}>
+                    <For each={crumbTail()}>
                       {(c, i) => (
                         <>
                           <span class="sep">/</span>
                           <Show
-                            when={i() < chain().length - 1}
+                            when={i() < crumbTail().length - 1}
                             fallback={<span class="here">{codeOf(c.title)}</span>}
                           >
                             <button type="button" class="crumb" onClick={() => go(c.id)}>
@@ -715,7 +799,7 @@ export function DossierView(props: {
                   <span class="dossier-chip">
                     sub-issues <b>{kids().length}</b>
                   </span>
-                  <Show when={!isRoot()}>
+                  <Show when={!isRootDoc()}>
                     {/* TE-5: urgent + machine-request toggles live in the
                         header chip row; same write paths as the panel. */}
                     <button
@@ -759,6 +843,20 @@ export function DossierView(props: {
                   <p class="error">{actionError()}</p>
                 </Show>
 
+                {/* meta facts (TE-11: Portfolio entry-points carry rich
+                    meta_extra — language, repo, branch, last_commit…) */}
+                <Show when={metaRow().length > 0}>
+                  <div class="dossier-meta-row">
+                    <For each={metaRow()}>
+                      {([k, v]) => (
+                        <span class="dossier-meta-chip" data-meta-key={k}>
+                          <span class="k">{k}</span> {v}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+
                 {/* subtree progress */}
                 <Show when={progress().total > 0}>
                   <div class="dossier-progress">
@@ -769,6 +867,35 @@ export function DossierView(props: {
                       <div style={{ width: `${pct()}%` }} />
                     </div>
                     <span>{pct()}%</span>
+                  </div>
+                </Show>
+
+                {/* The other roots, one click away (TE-11): a compact strip
+                    on the Workload home naming every other live tree. */}
+                <Show when={isRoot() && otherRoots().length > 0}>
+                  <div class="dossier-roots-strip">
+                    <span class="dossier-roots-label">also in trak</span>
+                    <For each={otherRoots()}>
+                      {(r) => (
+                        <button
+                          type="button"
+                          class="dossier-root-chip"
+                          data-root-chip={r.id}
+                          title={r.title}
+                          onClick={() => {
+                            void props.store.ensureRoot(r.id)
+                            go(r.id)
+                          }}
+                        >
+                          <span
+                            class="dossier-dot"
+                            style={{ background: statusHex(r.status) }}
+                          />
+                          <span class="dossier-root-chip-title">{codeOf(r.title)}</span>
+                          <span class="dossier-root-chip-count">{rootCount(r)}</span>
+                        </button>
+                      )}
+                    </For>
                   </div>
                 </Show>
 
@@ -1033,7 +1160,7 @@ export function DossierView(props: {
                 </section>
 
                 {/* ── Archive ──────────────────────────────────────────── */}
-                <Show when={!isRoot()}>
+                <Show when={!isRootDoc()}>
                   <section class="dossier-section dag-archive">
                     <Show
                       when={f().status.toLowerCase() !== 'archived'}

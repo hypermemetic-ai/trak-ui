@@ -180,6 +180,23 @@ export function DagPanel(props: {
     return sel ? props.store.ancestry(sel) : []
   })
 
+  // Root-aware crumb head (TE-11): ancestry excludes the WORKLOAD root but
+  // includes any other tree's root as its first entry — that root becomes
+  // the crumb head; Workload stays the implicit head for its own tree.
+  const headRoot = createMemo<DagNode | null>(() => {
+    const head = chain()[0]
+    return head && !head.parentId ? head : null
+  })
+  const crumbTail = createMemo<DagNode[]>(() =>
+    headRoot() ? chain().slice(1) : chain(),
+  )
+  const crumbRootTitle = (): string => {
+    const h = headRoot()
+    if (h) return h.title.length > 28 ? h.title.slice(0, 27) + '…' : h.title
+    const rid = props.store.rootId()
+    return (rid && props.store.node(rid)?.title) || 'Workload'
+  }
+
   // ── Children, dependency-first (TE-6) ─────────────────────────────────────
   // The index already orders siblings topologically (dependencies before
   // dependents, createdAt tiebreak) — this list renders that resolution
@@ -209,17 +226,17 @@ export function DagPanel(props: {
           ×
         </button>
 
-        {/* Ancestry line: Workload-rooted chain, every ancestor selectable. */}
+        {/* Ancestry line: tree-rooted chain, every ancestor selectable. */}
         <nav class="dag-panel-crumb">
-          <span class="crumb-root">Workload</span>
-          <For each={chain()}>
+          <span class="crumb-root">{crumbRootTitle()}</span>
+          <For each={crumbTail()}>
             {(n, i) => (
               <>
                 <span class="sep">/</span>
                 <button
                   type="button"
                   class="crumb"
-                  disabled={i() === chain().length - 1}
+                  disabled={i() === crumbTail().length - 1}
                   onClick={() => props.store.setSelected(n.id)}
                 >
                   {n.title.length > 28 ? n.title.slice(0, 27) + '…' : n.title}
