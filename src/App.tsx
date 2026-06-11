@@ -40,6 +40,7 @@ import { DagView } from './components/DagView'
 import { DagPanel } from './components/DagPanel'
 import { InboxView } from './components/InboxView'
 import { DossierView } from './components/DossierView'
+import { SearchPalette, recordRecentVisit } from './components/SearchPalette'
 
 // Same-origin WebSocket via the vite proxy — see vite.config.ts. This puts
 // the WS on the page's origin so the access_token cookie flows on upgrade.
@@ -304,6 +305,29 @@ export function App() {
     return i
   })
 
+  // ── Global search (TE-14): Cmd/Ctrl-K palette + the header control ──────
+  const [searchOpen, setSearchOpen] = createSignal(false)
+  onMount(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (store()) setSearchOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    onCleanup(() => window.removeEventListener('keydown', onKey))
+  })
+
+  // Recents for the palette's empty-query view: every dossier visit records
+  // a {id, title} snapshot (the root's own dossier included).
+  createEffect(() => {
+    const s = store()
+    if (!s || s.view() !== 'dossier') return
+    const id = s.doc() ?? s.rootId()
+    if (!id) return
+    recordRecentVisit(id, s.node(id)?.title ?? '')
+  })
+
   const handleLogout = () => {
     conn()?.disconnect()
     setConn(null)
@@ -385,6 +409,16 @@ export function App() {
               </Show>
             </button>
           </nav>
+          {/* TE-14: the visible search control — same palette as Cmd/Ctrl-K. */}
+          <button
+            type="button"
+            class="search-trigger"
+            title="search every facet (⌘K / Ctrl-K)"
+            onClick={() => setSearchOpen(true)}
+          >
+            ⌕ search
+            <kbd>⌘K</kbd>
+          </button>
           <Show when={store()!.view() === 'dag' || store()!.view() === 'dossier'}>
             <button
               type="button"
@@ -461,6 +495,13 @@ export function App() {
             logout
           </button>
         </header>
+        <Show when={searchOpen()}>
+          <SearchPalette
+            store={store()!}
+            conn={conn()!}
+            onClose={() => setSearchOpen(false)}
+          />
+        </Show>
         <Switch>
           <Match when={store()!.view() === 'dag'}>
             <main class="dag-main">
