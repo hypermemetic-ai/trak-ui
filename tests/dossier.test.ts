@@ -265,16 +265,47 @@ describe('layoutScopeDag', () => {
     expect(lay.edges.length).toBe(2)
   })
 
-  test('depends_on ranks the dependency above its dependent (TB)', () => {
+  test('depends_on ranks the dependency above its dependent (TE-9)', () => {
     const lay = layoutScopeDag(
       [kids[0]!, kids[1]!],
       [{ fromId: 'b', toId: 'a', kind: 'depends_on' }],
     )!
     const a = lay.nodes.find((n) => n.id === 'a')!
     const b = lay.nodes.find((n) => n.id === 'b')!
-    // dagre TB: edge source above target — b (dependent) above a here is
-    // direction-defined; just assert they occupy distinct ranks.
-    expect(a.y).not.toBe(b.y)
+    // Execution order: a (the prerequisite — the work you start with) sits
+    // ABOVE b (its dependent); reading down is reading forward in time.
+    expect(a.y).toBeLessThan(b.y)
+    // The arrowhead stays semantic: the route still runs b → a (the path
+    // travels UP to the prerequisite, marker-end on the dependency).
+    const e = lay.edges.find((x) => x.kind === 'depends_on')!
+    expect(e.fromId).toBe('b')
+    expect(e.toId).toBe('a')
+    expect(e.points[0]!.y).toBeGreaterThan(e.points[e.points.length - 1]!.y)
+  })
+
+  test('a 3-chain reads top-to-bottom in execution order (TE-9)', () => {
+    // B depends_on A, C depends_on B → A top, B middle, C bottom.
+    const lay = layoutScopeDag(kids, [
+      { fromId: 'b', toId: 'a', kind: 'depends_on' },
+      { fromId: 'c', toId: 'b', kind: 'depends_on' },
+    ])!
+    const y = (id: string): number => lay.nodes.find((n) => n.id === id)!.y
+    expect(y('a')).toBeLessThan(y('b'))
+    expect(y('b')).toBeLessThan(y('c'))
+  })
+
+  test('blocks ranks the blocker above the blocked (execution order)', () => {
+    // c blocks b: the blocker is the prerequisite — it ranks above, and the
+    // route runs c → b (downward, marker-end on the blocked node).
+    const lay = layoutScopeDag(
+      [kids[1]!, kids[2]!],
+      [{ fromId: 'c', toId: 'b', kind: 'blocks' }],
+    )!
+    const b = lay.nodes.find((n) => n.id === 'b')!
+    const c = lay.nodes.find((n) => n.id === 'c')!
+    expect(c.y).toBeLessThan(b.y)
+    const e = lay.edges.find((x) => x.kind === 'blocks')!
+    expect(e.points[0]!.y).toBeLessThan(e.points[e.points.length - 1]!.y)
   })
 
   test('smoothPath emits a drawable path', () => {

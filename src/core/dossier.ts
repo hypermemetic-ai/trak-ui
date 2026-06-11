@@ -204,6 +204,15 @@ export interface ScopeDagLayout {
  * Auto-layout a scope's direct children plus their interdependencies —
  * the prototype's buildDagSVG, returning geometry instead of an SVG string
  * so the component renders it idiomatically. Returns null for a leaf scope.
+ *
+ * Vertical flow is EXECUTION order (TE-9): rank 0 = the work you start
+ * with at the top, dependents below their prerequisites, the completed
+ * frontier at the bottom — reading down is reading forward in time.
+ * depends_on is stored dependent→prerequisite, so the RANKER gets the
+ * reversed pair; the rendered points are flipped back afterwards so the
+ * arrowhead still lands on the prerequisite and the edge keeps reading
+ * "fromId depends on toId" exactly as the legend says. `blocks` already
+ * points blocker→blocked (execution order) and ranks as stored.
  */
 export function layoutScopeDag(
   kids: readonly Pick<DagNode, 'id' | 'title'>[],
@@ -223,9 +232,15 @@ export function layoutScopeDag(
     const h = lines.length * 14 + 26
     g.setNode(k.id, { width: Math.max(w, 64), height: h, lines })
   }
-  scoped.forEach((e, i) =>
-    g.setEdge(e.fromId, e.toId, { width: 52, height: 12, labelpos: 'c', e }, 'e' + i),
-  )
+  scoped.forEach((e, i) => {
+    const flip = e.kind === 'depends_on'
+    g.setEdge(
+      flip ? e.toId : e.fromId,
+      flip ? e.fromId : e.toId,
+      { width: 52, height: 12, labelpos: 'c', e, flip },
+      'e' + i,
+    )
+  })
   dagre.layout(g)
 
   const gi = g.graph() as { width?: number; height?: number }
@@ -256,13 +271,17 @@ export function layoutScopeDag(
       x?: number
       y?: number
       e: DagEdge
+      flip: boolean
     }
+    const pts = ed.points ?? []
     return {
       key: `${ed.e.kind}:${ed.e.fromId}->${ed.e.toId}#${i}`,
       fromId: ed.e.fromId,
       toId: ed.e.toId,
       kind: ed.e.kind,
-      points: ed.points ?? [],
+      // Flipped rank edges flip their route back: the path (and so the
+      // marker-end arrowhead) still runs fromId → toId.
+      points: ed.flip ? [...pts].reverse() : pts,
       labelX: ed.x ?? null,
       labelY: ed.y ?? null,
     }
