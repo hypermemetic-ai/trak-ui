@@ -22,7 +22,8 @@
 // Framework-free and DOM-free — everything here is bun-testable.
 
 import dagre from '@dagrejs/dagre'
-import { renderableChildren, type DagEdge, type DagIndex } from './dag'
+import { renderableChildren, type DagEdge, type DagIndex, type DagNode } from './dag'
+import { collapseThroughHidden, keepWithAncestors } from './lens'
 import {
   codeOf,
   scopeEdges,
@@ -43,8 +44,9 @@ export const HULL_HEADER = 24
  *  skyline packer (layout.ts) instead of one endless dagre rank row.
  *  Deeper cohorts get a narrower budget so hulls grow DOWN, not sideways
  *  (vertical scroll is natural; horizontal is soup). A genuinely wide
- *  single component still scrolls. */
-const packAvail = (depth: number): number => (depth === 0 ? 1280 : 720)
+ *  single component still scrolls. TE-16 tightened both budgets ("tall
+ *  over wide"): 1280→760 top-level, 720→440 nested. */
+const packAvail = (depth: number): number => (depth === 0 ? 760 : 440)
 /** Gap between packed blocks within a cohort. */
 const PACK_GAP = 16
 
@@ -148,17 +150,39 @@ export function layoutSubtreeDag(
   rootId: string,
   edges: readonly DagEdge[],
   showArchived: boolean,
+  /** TE-16 hide-mode: render only nodes passing `keep` — plus containers
+   *  kept as STRUCTURE because a descendant passes (hulls with passing
+   *  leaves must still draw). depends_on chains through hidden nodes
+   *  collapse to dashed elided edges. Omitted = render everything. */
+  keep?: (n: DagNode) => boolean,
 ): ScopeDagLayout | null {
   const scope = subtreeScope(index, rootId, showArchived)
   if (scope.ids.size === 0) return null
-  // One dedup pass over the whole subtree (same rules as the Direct view).
-  const scoped = scopeEdges(scope.ids, edges)
+  // Hide-mode membership: passing nodes + their ancestor containers.
+  let rendered = scope.ids
+  if (keep) {
+    rendered = keepWithAncestors(scope.ids, scope.parentOf, (id) => {
+      const n = index.byId.get(id)
+      return !!n && keep(n)
+    })
+    if (rendered.size === 0) return null
+  }
+  // One dedup pass over the whole subtree (same rules as the Direct view);
+  // hide-mode then collapses depends_on chains through hidden nodes.
+  const scoped =
+    rendered === scope.ids
+      ? scopeEdges(scope.ids, edges)
+      : collapseThroughHidden(
+          scopeEdges(scope.ids, edges),
+          scope.ids,
+          new Set([...scope.ids].filter((id) => !rendered.has(id))),
+        )
   const routed = new Set<DagEdge>()
   let seq = 0
 
   const layoutCohort = (pid: string, depth: number): CohortOut | null => {
     const kids = renderableChildren(index, pid, showArchived).filter(
-      (k) => scope.ids.has(k.id),
+      (k) => rendered.has(k.id),
     )
     if (kids.length === 0) return null
 
@@ -326,6 +350,7 @@ export function layoutSubtreeDag(
           // Labels render at depth 0 only — deep cohorts stay clean.
           labelX: ed.labeled ? (ed.x ?? null) : null,
           labelY: ed.labeled ? (ed.y ?? null) : null,
+          elided: ed.e.elided === true ? true : undefined,
         })
       }
       blocks.push({
@@ -432,6 +457,7 @@ export function layoutSubtreeDag(
       labelX: null,
       labelY: null,
       cross: true,
+      elided: e.elided === true ? true : undefined,
     })
   }
 

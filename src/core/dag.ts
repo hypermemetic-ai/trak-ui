@@ -24,6 +24,11 @@ export interface DagEdge {
   fromId: string
   toId: string
   kind: string
+  /** TE-16: a synthetic edge standing in for a depends_on CHAIN that runs
+   *  through hidden (filtered-out) nodes — rendered dashed ("there is a
+   *  path, not a direct edge"). Never stored; produced by
+   *  core/lens.ts#collapseThroughHidden. */
+  elided?: boolean
 }
 
 /** Derived index over the flat facet list. */
@@ -314,6 +319,9 @@ export interface VisibleEdge {
   /** Upstream not terminal (done/superseded/canceled) -> the dependent is
    *  blocked. */
   blocking: boolean
+  /** TE-16 hide-mode: stands in for a chain through hidden nodes —
+   *  rendered dashed. */
+  elided?: boolean
 }
 
 /**

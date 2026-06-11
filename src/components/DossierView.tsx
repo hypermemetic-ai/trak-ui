@@ -24,8 +24,11 @@ import {
   childCount,
   subtreeIds,
   type DagNode,
+  type DagEdge,
 } from '@core/dag'
 import { EDGE_STALE_MS } from '@core/edge-coverage'
+import { dagLens, filterMode, lensPasses, collapseThroughHidden } from '@core/lens'
+import { LensBar } from './LensBar'
 import {
   STATUS_GROUPS,
   STATUS_GROUP_IDS,
@@ -202,12 +205,13 @@ function ScopeDagSvg(props: {
           const k = edgeKind(e.kind)
           return (
             <g
-              class={`dossier-edge ${e.cross ? 'cross' : ''} ${
+              class={`dossier-edge ${e.cross ? 'cross' : ''} ${e.elided ? 'elided' : ''} ${
                 hotEdges().has(e.key) ? 'hl' : ''
               }`}
               data-edge-from={e.fromId}
               data-edge-to={e.toId}
               data-edge-kind={e.kind}
+              data-edge-elided={e.elided ? 'true' : undefined}
             >
               <path
                 class="line"
@@ -215,12 +219,12 @@ function ScopeDagSvg(props: {
                 fill="none"
                 stroke={k.stroke}
                 stroke-width="1.4"
-                stroke-dasharray={k.dash || undefined}
+                stroke-dasharray={e.elided ? '7,5' : k.dash || undefined}
                 marker-end={k.marker ? `url(#${props.markerPrefix}-${k.marker})` : undefined}
               />
               <Show when={e.labelX !== null}>
                 <text x={e.labelX!} y={e.labelY! + 3} text-anchor="middle">
-                  {k.label}
+                  {e.elided ? 'via hidden' : k.label}
                 </text>
               </Show>
             </g>
@@ -459,11 +463,31 @@ export function DossierView(props: {
     return props.store.blocked().has(n.id) ? 'blocked' : 'ready'
   }
 
-  // ── Status-group filter (the navigator footer chips) ──────────────────────
+  // ── Status-group filter (the navigator footer chips) + TE-16 lens ────────
   const [activeGroups, setActiveGroups] = createSignal<Set<StatusGroup>>(
     new Set(STATUS_GROUP_IDS),
   )
-  const passes = (n: DagNode): boolean => activeGroups().has(statusGroup(n.status))
+  const passes = (n: DagNode): boolean =>
+    activeGroups().has(statusGroup(n.status)) &&
+    lensPasses(dagLens(), n, props.store.blocked())
+
+  /** TE-16 hide-mode: a cohort's rendered members plus its edge list with
+   *  depends_on chains through hidden members collapsed to dashed elided
+   *  edges. `protect` (the you-are-here facet) never hides. Fade mode
+   *  returns everything — the view dims via `.dimmed` instead. */
+  const hideFiltered = (
+    all: readonly DagNode[],
+    protect?: string | null,
+  ): { kids: readonly DagNode[]; edges: readonly DagEdge[] } => {
+    const edges = props.store.edges()
+    if (filterMode() !== 'hide') return { kids: all, edges }
+    const kept = all.filter((n) => passes(n) || (protect != null && n.id === protect))
+    if (kept.length === all.length) return { kids: all, edges }
+    const keptIds = new Set(kept.map((n) => n.id))
+    const cohort = new Set(all.map((n) => n.id))
+    const hidden = new Set([...cohort].filter((id) => !keptIds.has(id)))
+    return { kids: kept, edges: collapseThroughHidden(edges, cohort, hidden) }
+  }
 
   const toggleGroup = (g: StatusGroup): void => {
     const cur = new Set(activeGroups())
@@ -491,7 +515,10 @@ export function DossierView(props: {
   const visKids = createMemo(() => kids().filter(passes))
 
   // ── Embedded Execution DAG (dagre over the scope's children) ─────────────
-  const dagLayout = createMemo(() => layoutScopeDag(kids(), props.store.edges()))
+  const dagLayout = createMemo(() => {
+    const f = hideFiltered(kids())
+    return layoutScopeDag(f.kids, f.edges)
+  })
 
   // ── TE-12: depth control — Direct (default) | All (to the leaves) ────────
   // The choice is session-local (module singleton + sessionStorage), never
@@ -501,7 +528,15 @@ export function DossierView(props: {
     const id = docId()
     const idx = props.store.index()
     if (!id || !idx) return null
-    return layoutSubtreeDag(idx, id, props.store.edges(), props.store.showArchived())
+    return layoutSubtreeDag(
+      idx,
+      id,
+      props.store.edges(),
+      props.store.showArchived(),
+      // TE-16 hide-mode: filtered-out nodes leave the All view too
+      // (containers with passing descendants stay as structure hulls).
+      filterMode() === 'hide' ? passes : undefined,
+    )
   })
   const activeDagLayout = createMemo(() =>
     dagDepth() === 'all' ? deepLayout() : dagLayout(),
@@ -532,10 +567,12 @@ export function DossierView(props: {
   })
 
   // contextScope guarantees ≥1 sibling (the facet itself), so this is
-  // non-null exactly when ctx() is.
+  // non-null exactly when ctx() is. Hide-mode never hides you-are-here.
   const ctxLayout = createMemo(() => {
     const c = ctx()
-    return c ? layoutScopeDag(c.siblings, props.store.edges()) : null
+    if (!c) return null
+    const f = hideFiltered(c.siblings, docId())
+    return layoutScopeDag(f.kids, f.edges)
   })
 
   // ── TE-17: GUARANTEE the edges this dossier's DAG sections lay out ───────
@@ -853,6 +890,10 @@ export function DossierView(props: {
               )}
             </For>
           </div>
+          {/* TE-16: quick lenses + the fade|hide mode (applies to BOTH the
+              status filter above and the lens — hide re-lays the DAG out
+              smaller, with dashed elided edges through hidden nodes). */}
+          <LensBar withMode />
         </div>
       </aside>
 

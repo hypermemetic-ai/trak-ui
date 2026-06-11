@@ -2099,10 +2099,23 @@ button.dag-kids:hover { border-color: #58a6ff; color: #58a6ff; }
   stroke: #11141b;
   stroke-width: 3px;
 }
-svg.hovering .dossier-edge { opacity: 0.12; }
-svg.hovering .dossier-edge.hl { opacity: 1; }
-svg.hovering .dossier-edge.hl path.line { stroke-width: 2.2; }
-svg.hovering .dossier-gnode:not(.hl):not(:hover) { opacity: 0.3; }
+/* TE-16 hover is ADDITIVE ONLY ("when hovering I don't want to decolor"):
+   the hovered node's dependency neighborhood gains a ring/glow and the
+   incident edges brighten + thicken — every other node and edge keeps its
+   full resting status color. The old dim-the-rest rules are gone. */
+.dossier-edge.hl path.line {
+  stroke-width: 2.2;
+  filter: drop-shadow(0 0 2.5px rgba(88, 166, 255, 0.55));
+}
+.dossier-gnode.hl .dossier-node-rect {
+  stroke: #58a6ff;
+  stroke-width: 1.8;
+  filter: drop-shadow(0 0 4px rgba(88, 166, 255, 0.6));
+}
+
+/* TE-16 hide-mode: an elided edge stands in for a depends_on chain through
+   hidden nodes — dashed ("there is a path, not a direct edge"). */
+.dossier-edge.elided path.line { stroke-dasharray: 7 5; opacity: 0.7; }
 
 .dossier-dag-legend {
   display: flex;
@@ -2152,15 +2165,16 @@ svg.hovering .dossier-gnode:not(.hl):not(:hover) { opacity: 0.3; }
 .dossier-hull-head:hover .dossier-hull-label { fill: #e6e9f0; }
 .dossier-hull text { pointer-events: none; }
 .dossier-hull-head rect { pointer-events: all; }
-/* hover tracing: hulls fade like nodes, lit ones stay */
-svg.hovering .dossier-hull:not(.hl) { opacity: 0.45; }
-svg.hovering .dossier-hull.hl .dossier-hull-rect {
+/* hover tracing is additive here too (TE-16): a lit hull gains a stroke,
+   the rest keep their resting style */
+.dossier-hull.hl .dossier-hull-rect {
   stroke: rgba(160, 172, 194, 0.7);
 }
 
-/* cross-cohort overlay edges render muted until traced */
+/* cross-cohort overlay edges render muted; tracing BRIGHTENS them
+   (additive — the resting 0.45 never drops further) */
 .dossier-edge.cross path.line { opacity: 0.45; }
-svg.hovering .dossier-edge.cross.hl path.line { opacity: 1; }
+.dossier-edge.cross.hl path.line { opacity: 1; }
 
 /* legend key for hulls */
 .dossier-hull-key {
@@ -2258,8 +2272,8 @@ svg.hovering .dossier-edge.cross.hl path.line { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   .dossier-here-ring { animation: none; }
 }
-/* hover-tracing in the context DAG never washes out the marker */
-svg.hovering .dossier-gnode.dossier-you-are-here:not(.hl):not(:hover) { opacity: 0.75; }
+/* (TE-16: hover tracing no longer dims anything, so the you-are-here
+   marker needs no opacity exemption anymore.) */
 
 .dossier-ctx-legend {
   display: flex;
@@ -2679,3 +2693,84 @@ svg.hovering .dossier-gnode.dossier-you-are-here:not(.hl):not(:hover) { opacity:
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/* ── TE-16: lenses + filter mode (shared chrome: canvas, dossier, inbox) ── */
+
+.lens-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lens-bar-label {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5b6475;
+}
+.lens-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 11px;
+  border: 1px solid #2a3142;
+  background: #11141b;
+  color: #8a93a6;
+  cursor: pointer;
+}
+.lens-chip:hover { color: #d4dae6; border-color: #38415a; }
+.lens-chip.on {
+  background: #1f2735;
+  color: #e6e9f0;
+  border-color: #58a6ff;
+}
+.lens-chip .lens-glyph { font-size: 10px; }
+.lens-chip[data-lens="ready"] .lens-glyph { color: #4d8a57; }
+.lens-chip[data-lens="blocked"] .lens-glyph { color: #e3645b; }
+.lens-chip[data-lens="urgent"] .lens-glyph { color: #e3645b; }
+
+/* fade | hide — what happens to filtered-out nodes */
+.filter-mode-toggle {
+  display: inline-flex;
+  border: 1px solid #2a3142;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.filter-mode-toggle button {
+  background: none;
+  border: none;
+  color: #8a93a6;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+.filter-mode-toggle button + button { border-left: 1px solid #2a3142; }
+.filter-mode-toggle button:hover { color: #d4dae6; }
+.filter-mode-toggle button.on { background: #1f2735; color: #e6e9f0; }
+
+/* the canvas lens row sits with the layout switcher chrome */
+.dag-lens-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 16px 6px;
+}
+
+/* canvas fade-mode: a lens-faded card keeps its STATUS COLOR (border/dot)
+   but recedes — this is the FILTER fade the user can switch off via hide,
+   distinct from hover (which never fades anything). */
+.dag-node.lens-faded { opacity: 0.25; }
+
+/* canvas elided edges (hide-mode): dashed stand-ins for chains through
+   hidden nodes */
+.dag-edge.elided .dag-edge-line { stroke-dasharray: 7 5; opacity: 0.7; }
+
+/* the inbox lens chips live in the toolbar */
+.inbox-toolbar .lens-bar { margin-left: 6px; }

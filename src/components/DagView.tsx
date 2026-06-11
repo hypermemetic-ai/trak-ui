@@ -55,6 +55,8 @@ import { resetStableLayout } from '@core/stable-layout'
 import { routeCross, roundedPath, polylineHitsRect, bezierRoute } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
 import { clampZoom, wheelZoom, zoomAtPoint, fitZoom, formatZoom, ZOOM_STEP } from '@core/zoom'
+import { dagLens, filterMode, lensPasses } from '@core/lens'
+import { LensBar } from './LensBar'
 
 interface DagCtx {
   store: WorkloadStore
@@ -117,6 +119,16 @@ function NodeCard(props: { id: string }) {
     return h !== null && h.has(props.id)
   }
 
+  /** TE-16 fade-mode lens: a card failing the active lens recedes (this is
+   *  the FILTER fade — switchable to hide — never the hover). */
+  const lensFaded = (): boolean => {
+    if (filterMode() !== 'fade') return false
+    const l = dagLens()
+    if (l === 'all') return false
+    const f = n()
+    return f ? !lensPasses(l, f, store.blocked()) : false
+  }
+
   const classes = (): string => {
     const f = n()
     const parts = ['dag-node', 'placed', f ? statusClass(f.status) : 'st-other']
@@ -126,6 +138,7 @@ function NodeCard(props: { id: string }) {
     if (f && f.status.toLowerCase() === 'archived') parts.push('archived')
     if (halo()) parts.push('halo')
     if (urgentFlag()) parts.push('urgent')
+    if (lensFaded()) parts.push('lens-faded')
     const dep = depState()
     if (dep) parts.push(`dep-${dep}`)
     return parts.join(' ')
@@ -277,6 +290,8 @@ interface EdgePath {
   /** Dep edges participate in hover highlighting and click-to-hide;
    *  containment edges are decoration. */
   dep: boolean
+  /** TE-16 hide-mode: a dashed stand-in for a chain through hidden nodes. */
+  elided?: boolean
 }
 
 function EdgeLayer(props: { settling: Accessor<boolean> }) {
@@ -344,7 +359,13 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
     for (const e of store.shownEdges()) {
       const d = routeFor(e.key, e.upstreamId, e.downstreamId)
       if (d) {
-        out.push({ key: e.key, d, kind: e.blocking ? 'blocking' : 'satisfied', dep: true })
+        out.push({
+          key: e.key,
+          d,
+          kind: e.blocking ? 'blocking' : 'satisfied',
+          dep: true,
+          elided: e.elided,
+        })
       }
     }
     return out
@@ -370,6 +391,7 @@ function EdgeLayer(props: { settling: Accessor<boolean> }) {
   // else keeps its resting style (no cold/dim state).
   const edgeClass = (p: EdgePath): string => {
     const parts = ['dag-edge', p.kind]
+    if (p.elided) parts.push('elided')
     const h = hotEdges()
     if (h !== null && p.dep && h.has(p.key)) parts.push('hot')
     return parts.join(' ')
@@ -906,6 +928,11 @@ export function DagView(props: { store: WorkloadStore }) {
             >
               ⟲ re-layout
             </button>
+          </div>
+          {/* TE-16: one-click lenses + the fade|hide filter mode. Hide-mode
+              prunes the canvas index itself — the layout shrinks. */}
+          <div class="dag-lens-row">
+            <LensBar withMode />
           </div>
           <Show when={props.store.open().length > 0}>
             <div class="dag-open-strip">

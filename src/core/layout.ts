@@ -89,8 +89,12 @@ export interface DagLayout {
 export const GRID_GAP = 14
 export const RANK_SEP = 40
 export const NODE_SEP = 16
-/** The float packer aims for a row-dominant aspect (cards are wide and short). */
-const PACK_ASPECT = 5
+/** The float packer's aspect bias. TE-16 ("I prefer deep dags instead of
+ *  long ones"): biased TALL — the target width is ~sqrt(1.4·area), roughly
+ *  half the old row-dominant budget, so packs grow DOWN into vertical
+ *  scroll instead of sideways. A genuinely wide single component still
+ *  wins (target ≥ the widest block). */
+const PACK_ASPECT = 1.4
 
 /** Pre-measurement estimate for a card; corrected by the first measure pass. */
 export function estimateCardSize(title: string): Size {

@@ -67,12 +67,15 @@ import {
   rerootIndex,
   chainOf,
   ancestorsToReveal,
+  subtreeIds,
+  isTerminalStatus,
   type DagNode,
   type DagEdge,
   type DagIndex,
   type VisibleEdge,
   type RelatesEdge,
 } from './dag'
+import { dagLens, filterMode, lensPasses, lensIndex, collapseThroughHidden } from './lens'
 import { liveRoots, pickWorkloadRootId, orderRoots, type RootSummary } from './roots'
 import { isStale, mergeRootSubtree, rootOfNode } from './freshness'
 import {
@@ -321,7 +324,16 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     const idx = index()
     const rid = dagRootId()
     if (!idx || !rid) return null
-    return rerootIndex(idx, rid)
+    const base = rerootIndex(idx, rid)
+    // TE-16 hide-mode: an active lens PRUNES the canvas tree itself —
+    // failing nodes leave the layout (every layout mode walks this index,
+    // so the DAG re-lays-out smaller for free); kept descendants reparent
+    // to the nearest kept ancestor. Fade mode renders everything and dims
+    // in the view layer instead.
+    if (filterMode() !== 'hide' || dagLens() === 'all') return base
+    const lens = dagLens()
+    const blk = blocked()
+    return lensIndex(base, (n) => lensPasses(lens, n, blk), edges())
   })
 
   const openSet = createMemo(() => new Set(open()))
@@ -339,11 +351,50 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   // so a dependency completing flips its dependents live).
   const blocked = createMemo<Set<string>>(() => blockedIds(facets(), edges()))
 
+  // TE-16 hide-mode: dashed ELIDED edges between visible nodes whose
+  // depends_on chain runs through lens-hidden nodes — the execution order
+  // survives the shrink ("there is a path, not a direct edge").
+  const shownElided = createMemo<VisibleEdge[]>(() => {
+    if (filterMode() !== 'hide' || dagLens() === 'all') return []
+    const idx = index()
+    const rid = dagRootId()
+    if (!idx || !rid) return []
+    const lens = dagLens()
+    const blk = blocked()
+    const scope = subtreeIds(rerootIndex(idx, rid), rid)
+    const hidden = new Set<string>()
+    for (const id of scope) {
+      const n = idx.byId.get(id)
+      if (n && !lensPasses(lens, n, blk)) hidden.add(id)
+    }
+    if (hidden.size === 0) return []
+    const vis = visible()
+    const hid = hiddenSet()
+    const out: VisibleEdge[] = []
+    for (const e of collapseThroughHidden(edges(), scope, hidden)) {
+      if (e.elided !== true) continue
+      if (!vis.has(e.fromId) || !vis.has(e.toId)) continue
+      const key = `${e.toId}->${e.fromId}`
+      if (hid.has(key)) continue
+      const upstream = idx.byId.get(e.toId)
+      out.push({
+        key,
+        upstreamId: e.toId,
+        downstreamId: e.fromId,
+        blocking: !isTerminalStatus(upstream?.status ?? ''),
+        elided: true,
+      })
+    }
+    return out
+  })
+
   const shownEdges = createMemo<VisibleEdge[]>(() => {
     const idx = dagIndex()
     if (!idx) return []
     const hid = hiddenSet()
-    return visibleEdges(idx, edges(), visible()).filter((e) => !hid.has(e.key))
+    const base = visibleEdges(idx, edges(), visible()).filter((e) => !hid.has(e.key))
+    const el = shownElided()
+    return el.length > 0 ? [...base, ...el] : base
   })
 
   // relates_to edges between visible nodes — dimmed decoration (TE-11).

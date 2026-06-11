@@ -18,7 +18,7 @@
 import dagre from '@dagrejs/dagre'
 import { renderableChildren } from './dag'
 import type { DagEdge, DagIndex, DagNode } from './dag'
-import type { Pt } from './layout'
+import { packLayout, type Pt } from './layout'
 
 // ─── Status groups (the pastel palette is the spec) ─────────────────────────
 
@@ -233,6 +233,9 @@ export interface ScopeDagEdge {
   labelY: number | null
   /** TE-12 All view: a cross-cohort overlay edge (rendered muted). */
   cross?: boolean
+  /** TE-16 hide-mode: stands in for a depends_on chain through hidden
+   *  nodes — rendered dashed. */
+  elided?: boolean
 }
 
 /** TE-12 All view: an internal scope rendered as a soft containment hull —
@@ -258,6 +261,14 @@ export interface ScopeDagLayout {
   hulls?: ScopeDagHull[]
 }
 
+/** TE-16 ("tall over wide"): the width budget loose scope members pack
+ *  into. Connected components rank with dagre; everything floats via the
+ *  skyline packer instead of one endless dagre rank row. */
+export const SCOPE_PACK_AVAIL = 760
+const SCOPE_PACK_GAP = 16
+const SCOPE_MX = 16
+const SCOPE_MY = 18
+
 /**
  * Auto-layout a scope's direct children plus their interdependencies —
  * the prototype's buildDagSVG, returning geometry instead of an SVG string
@@ -271,6 +282,11 @@ export interface ScopeDagLayout {
  * arrowhead still lands on the prerequisite and the edge keeps reading
  * "fromId depends on toId" exactly as the legend says. `blocks` already
  * points blocker→blocked (execution order) and ranks as stored.
+ *
+ * TE-16: one dagre graph PER connected component, then components and
+ * loose members float via the skyline packer (layout.ts) inside a tall
+ * width budget — a cohort of unconnected siblings reads as a compact tall
+ * block, never one screen-wide rank row.
  */
 export function layoutScopeDag(
   kids: readonly Pick<DagNode, 'id' | 'title'>[],
@@ -280,72 +296,152 @@ export function layoutScopeDag(
   const kidSet = new Set(kids.map((k) => k.id))
   const scoped = scopeEdges(kidSet, edges)
 
-  const g = new dagre.graphlib.Graph({ multigraph: true })
-  g.setGraph({ rankdir: 'TB', nodesep: 22, ranksep: 48, marginx: 16, marginy: 18, edgesep: 12 })
-  g.setDefaultEdgeLabel(() => ({}))
-
+  // ── Member boxes ──────────────────────────────────────────────────────
+  const sizeOf = new Map<string, { w: number; h: number }>()
+  const linesOf = new Map<string, string[]>()
   for (const k of kids) {
     const lines = wrapLabel(codeOf(k.title), 20)
     const w = Math.max(...lines.map((l) => l.length)) * 6.6 + 26
-    const h = lines.length * 14 + 26
-    g.setNode(k.id, { width: Math.max(w, 64), height: h, lines })
+    sizeOf.set(k.id, { w: Math.max(w, 64), h: lines.length * 14 + 26 })
+    linesOf.set(k.id, lines)
   }
-  scoped.forEach((e, i) => {
-    const flip = e.kind === 'depends_on'
-    g.setEdge(
-      flip ? e.toId : e.fromId,
-      flip ? e.fromId : e.toId,
-      { width: 52, height: 12, labelpos: 'c', e, flip },
-      'e' + i,
-    )
-  })
-  dagre.layout(g)
 
-  const gi = g.graph() as { width?: number; height?: number }
-  const width = Math.max(Math.ceil(gi.width ?? 0), 80)
-  const height = Math.max(Math.ceil(gi.height ?? 0), 60)
+  // ── Connected components over the scoped edges ────────────────────────
+  const uf = new Map<string, string>(kids.map((k) => [k.id, k.id]))
+  const find = (id: string): string => {
+    let r = id
+    while (uf.get(r) !== r) r = uf.get(r)!
+    let cur = id
+    while (uf.get(cur) !== r) {
+      const next = uf.get(cur)!
+      uf.set(cur, r)
+      cur = next
+    }
+    return r
+  }
+  for (const e of scoped) {
+    const ra = find(e.fromId)
+    const rb = find(e.toId)
+    if (ra !== rb) uf.set(ra, rb)
+  }
+  const compOf = new Map<string, string[]>()
+  for (const k of kids) {
+    const r = find(k.id)
+    const arr = compOf.get(r) ?? []
+    arr.push(k.id)
+    compOf.set(r, arr)
+  }
 
-  const nodes: ScopeDagNode[] = g.nodes().map((nid) => {
-    const nd = g.node(nid) as unknown as {
-      x: number
-      y: number
-      width: number
-      height: number
-      lines: string[]
+  interface Block {
+    id: string
+    size: { w: number; h: number }
+    /** Component-local geometry; null = a single loose card. */
+    placed: { nodes: ScopeDagNode[]; edges: ScopeDagEdge[] } | null
+  }
+  const blocks: Block[] = []
+  let seq = 0
+  for (const [comp, ids] of compOf) {
+    if (ids.length === 1) {
+      blocks.push({ id: comp, size: sizeOf.get(ids[0]!)!, placed: null })
+      continue
     }
-    return {
-      id: nid,
-      x: nd.x - nd.width / 2,
-      y: nd.y - nd.height / 2,
-      w: nd.width,
-      h: nd.height,
-      lines: nd.lines,
+    const idSet = new Set(ids)
+    const g = new dagre.graphlib.Graph({ multigraph: true })
+    g.setGraph({ rankdir: 'TB', nodesep: 22, ranksep: 48, marginx: 4, marginy: 4, edgesep: 12 })
+    g.setDefaultEdgeLabel(() => ({}))
+    for (const id of ids) {
+      const sz = sizeOf.get(id)!
+      g.setNode(id, { width: sz.w, height: sz.h })
     }
-  })
+    for (const e of scoped) {
+      if (!idSet.has(e.fromId)) continue
+      const flip = e.kind === 'depends_on'
+      g.setEdge(
+        flip ? e.toId : e.fromId,
+        flip ? e.fromId : e.toId,
+        { width: 52, height: 12, labelpos: 'c', e, flip },
+        'e' + seq++,
+      )
+    }
+    dagre.layout(g)
 
-  const outEdges: ScopeDagEdge[] = g.edges().map((ek, i) => {
-    const ed = g.edge(ek) as unknown as {
-      points: Pt[]
-      x?: number
-      y?: number
-      e: DagEdge
-      flip: boolean
-    }
-    const pts = ed.points ?? []
-    return {
-      key: `${ed.e.kind}:${ed.e.fromId}->${ed.e.toId}#${i}`,
-      fromId: ed.e.fromId,
-      toId: ed.e.toId,
-      kind: ed.e.kind,
-      // Flipped rank edges flip their route back: the path (and so the
-      // marker-end arrowhead) still runs fromId → toId.
-      points: ed.flip ? [...pts].reverse() : pts,
-      labelX: ed.x ?? null,
-      labelY: ed.y ?? null,
-    }
-  })
+    const gi = g.graph() as { width?: number; height?: number }
+    const nodes: ScopeDagNode[] = ids.map((id) => {
+      const nd = g.node(id) as unknown as { x: number; y: number; width: number; height: number }
+      return {
+        id,
+        x: nd.x - nd.width / 2,
+        y: nd.y - nd.height / 2,
+        w: nd.width,
+        h: nd.height,
+        lines: linesOf.get(id) ?? [id],
+      }
+    })
+    const compEdges: ScopeDagEdge[] = g.edges().map((ek) => {
+      const ed = g.edge(ek) as unknown as {
+        points: Pt[]
+        x?: number
+        y?: number
+        e: DagEdge
+        flip: boolean
+      }
+      const pts = ed.points ?? []
+      return {
+        key: `${ed.e.kind}:${ed.e.fromId}->${ed.e.toId}#${seq++}`,
+        fromId: ed.e.fromId,
+        toId: ed.e.toId,
+        kind: ed.e.kind,
+        // Flipped rank edges flip their route back: the path (and so the
+        // marker-end arrowhead) still runs fromId → toId.
+        points: ed.flip ? [...pts].reverse() : pts,
+        labelX: ed.x ?? null,
+        labelY: ed.y ?? null,
+        elided: ed.e.elided === true ? true : undefined,
+      }
+    })
+    blocks.push({
+      id: comp,
+      size: { w: Math.ceil(gi.width ?? 0), h: Math.ceil(gi.height ?? 0) },
+      placed: { nodes, edges: compEdges },
+    })
+  }
 
-  return { width, height, nodes, edges: outEdges }
+  // ── Pack the blocks; emit absolute geometry ───────────────────────────
+  const packed = packLayout(blocks, SCOPE_PACK_GAP, SCOPE_PACK_AVAIL)
+  const nodes: ScopeDagNode[] = []
+  const outEdges: ScopeDagEdge[] = []
+  for (const b of blocks) {
+    const origin = packed.pos.get(b.id)!
+    const ox = origin.x + SCOPE_MX
+    const oy = origin.y + SCOPE_MY
+    if (!b.placed) {
+      nodes.push({
+        id: b.id,
+        x: ox,
+        y: oy,
+        w: b.size.w,
+        h: b.size.h,
+        lines: linesOf.get(b.id) ?? [b.id],
+      })
+      continue
+    }
+    for (const n of b.placed.nodes) nodes.push({ ...n, x: n.x + ox, y: n.y + oy })
+    for (const e of b.placed.edges) {
+      outEdges.push({
+        ...e,
+        points: e.points.map((p) => ({ x: p.x + ox, y: p.y + oy })),
+        labelX: e.labelX === null ? null : e.labelX + ox,
+        labelY: e.labelY === null ? null : e.labelY + oy,
+      })
+    }
+  }
+
+  return {
+    width: Math.max(Math.ceil(packed.size.w) + 2 * SCOPE_MX, 80),
+    height: Math.max(Math.ceil(packed.size.h) + 2 * SCOPE_MY, 60),
+    nodes,
+    edges: outEdges,
+  }
 }
 
 /** Quadratic-smoothed SVG path through dagre's edge points (the prototype's

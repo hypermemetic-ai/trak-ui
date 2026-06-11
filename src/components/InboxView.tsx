@@ -19,6 +19,8 @@ import type { InboxStore } from '@core/inbox-store'
 import type { WorkloadStore } from '@core/workload-store'
 import type { PendingItem, InboxGroup } from '@core/inbox'
 import { shortId, shortDate, isUrgentPriority } from '@core/inbox'
+import { dagLens } from '@core/lens'
+import { LensBar } from './LensBar'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface InboxViewProps {
@@ -58,10 +60,42 @@ export function InboxView(props: InboxViewProps) {
     })
   }
 
+  // ── TE-16 lenses on the queue ─────────────────────────────────────────
+  // The inbox is pending-only by construction, so only the
+  // dependency-state lenses mean anything here: Ready (depends_on targets
+  // all terminal — approvable with confidence), Blocked, Urgent. Active /
+  // Done rows can't exist in a pending queue, so those chips are not
+  // offered on this surface. Same shared session-persistent lens as the
+  // DAG surfaces; blocked semantics ride on the workload store (TE-6).
+  const INBOX_LENSES = ['ready', 'blocked', 'urgent'] as const
+  const rowPassesLens = (it: PendingItem): boolean => {
+    switch (dagLens()) {
+      case 'ready':
+        return !store.blocked().has(it.id)
+      case 'blocked':
+        return store.blocked().has(it.id)
+      case 'urgent':
+        return isUrgentPriority(it.priority)
+      default:
+        // 'all' — and the DAG-only lenses (active/done) don't constrain a
+        // queue that can't contain them.
+        return true
+    }
+  }
+  const shownUrgent = createMemo<PendingItem[]>(() =>
+    inbox.urgentItems().filter(rowPassesLens),
+  )
+  const shownGroups = createMemo<InboxGroup[]>(() =>
+    inbox
+      .groups()
+      .map((g) => ({ ...g, items: g.items.filter(rowPassesLens) }))
+      .filter((g) => g.items.length > 0),
+  )
+
   /** The group key a row renders under (epic-level regrouping means it is
    *  NOT always item.rootId — find it in the live groups). */
   const groupOf = (id: string): string | null => {
-    for (const g of inbox.groups()) {
+    for (const g of shownGroups()) {
       if (g.items.some((it) => it.id === id)) return g.rootId
     }
     return null
@@ -69,15 +103,15 @@ export function InboxView(props: InboxViewProps) {
 
   const totalShown = createMemo(
     () =>
-      inbox.urgentItems().length +
-      inbox.groups().reduce((n, g) => n + g.items.length, 0),
+      shownUrgent().length +
+      shownGroups().reduce((n, g) => n + g.items.length, 0),
   )
 
   /** All rows in display order — the cursor's traversal space. The pinned
    *  URGENT section renders first, so its rows lead the traversal. */
   const allRows = createMemo<PendingItem[]>(() => [
-    ...inbox.urgentItems(),
-    ...inbox.groups().flatMap((g) => g.items),
+    ...shownUrgent(),
+    ...shownGroups().flatMap((g) => g.items),
   ])
 
   const moveCursor = (delta: 1 | -1): void => {
@@ -399,6 +433,9 @@ export function InboxView(props: InboxViewProps) {
         >
           refresh
         </button>
+        {/* TE-16: dependency-state lenses over the queue (shared,
+            session-persistent — the DAG surfaces follow along). */}
+        <LensBar lenses={INBOX_LENSES} />
         <span class="inbox-total">
           {inbox.pendingCount()} pending
           <Show when={totalShown() !== inbox.items().length}> · {totalShown()} shown</Show>
@@ -418,21 +455,21 @@ export function InboxView(props: InboxViewProps) {
       <div class="inbox-groups">
         {/* Pinned URGENT section (TE-5): every urgent row, across all
             groups, always expanded, at the very top. */}
-        <Show when={inbox.urgentItems().length > 0}>
+        <Show when={shownUrgent().length > 0}>
           <section class="inbox-group inbox-urgent-section">
             <header class="inbox-group-header inbox-urgent-header">
               <span class="inbox-urgent-marker" aria-hidden="true">
                 ⚑
               </span>
               <span class="inbox-group-title">URGENT</span>
-              <span class="inbox-group-count">{inbox.urgentItems().length}</span>
+              <span class="inbox-group-count">{shownUrgent().length}</span>
             </header>
             <div class="inbox-rows">
-              <For each={inbox.urgentItems()}>{(item) => Row(item)}</For>
+              <For each={shownUrgent()}>{(item) => Row(item)}</For>
             </div>
           </section>
         </Show>
-        <For each={inbox.groups()}>
+        <For each={shownGroups()}>
           {(g) => (
             <section class="inbox-group">
               {GroupHeader(g)}
@@ -447,8 +484,8 @@ export function InboxView(props: InboxViewProps) {
         <Show
           when={
             !inbox.loading() &&
-            inbox.groups().length === 0 &&
-            inbox.urgentItems().length === 0
+            shownGroups().length === 0 &&
+            shownUrgent().length === 0
           }
         >
           <div class="inbox-empty">

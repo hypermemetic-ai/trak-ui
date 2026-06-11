@@ -147,7 +147,21 @@ test('dependency order smoke: deep chain + parallel sibling → topo sibling lis
       .poll(async () => (await yOf(page, aId)) < (await yOf(page, bId)), { timeout: 10000 })
       .toBe(true)
     expect(await yOf(page, bId)).toBeLessThan(await yOf(page, cId))
-    expect(await yOf(page, dId)).toBeLessThan(await yOf(page, bId)) // parallel to the head, not below the chain
+    // TE-16 tall bias: loose D (no dependency edges) floats OUTSIDE the
+    // chain's ranks — beside the component, or stacked below the WHOLE
+    // chain inside the tight pack budget. It must never interleave into
+    // the chain's vertical order as if it were ranked by a dependency.
+    {
+      const dBox = await card(page, dId).boundingBox()
+      const bBox = await card(page, bId).boundingBox()
+      const cBox = await card(page, cId).boundingBox()
+      if (!dBox || !bBox || !cBox) throw new Error('missing card boxes')
+      const overlapsChainColumn = dBox.x < bBox.x + bBox.width && dBox.x + dBox.width > bBox.x
+      if (overlapsChainColumn) {
+        // In the chain's column: above the head's rank or below the tail.
+        expect(dBox.y < bBox.y || dBox.y > cBox.y + cBox.height).toBe(true)
+      }
+    }
     await page.screenshot({ path: `${SHOTS}/dep-order-deep-chain.png` })
 
     // ── Resolution order: A and D are ready/next; B and C wait. ──────────
