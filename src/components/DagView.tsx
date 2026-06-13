@@ -583,6 +583,12 @@ export function DagView(props: { store: WorkloadStore }) {
       } else if (e.key === '1') {
         zoomTo(1)
         e.preventDefault()
+      } else if (e.key === '-' || e.key === '_') {
+        zoomTo(untrack(zoom) / ZOOM_STEP)
+        e.preventDefault()
+      } else if (e.key === '=' || e.key === '+') {
+        zoomTo(untrack(zoom) * ZOOM_STEP)
+        e.preventDefault()
       }
     }
     const onKeyUp = (e: KeyboardEvent): void => {

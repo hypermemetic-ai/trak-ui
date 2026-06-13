@@ -10,7 +10,10 @@
 //
 // Framework-free and DOM-free — bun-testable.
 
-export const ZOOM_MIN = 0.2
+// 0.05 (5%) lets a big DAG — the 100+-node Workload — frame whole at a
+// glance; cards shrink toward dots but the *shape* is the point of zooming
+// out. (Was 0.2, which couldn't frame the full graph.)
+export const ZOOM_MIN = 0.05
 export const ZOOM_MAX = 2
 export const ZOOM_DEFAULT = 1
 
