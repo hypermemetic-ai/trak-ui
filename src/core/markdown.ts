@@ -86,6 +86,17 @@ function md(): MarkdownIt {
       const code = token.content
       return `<pre class="mermaid">${escapeHtml(code)}</pre>`
     }
+    // TRAK-FRAMES (B1): ```html-frame [h=NNN]``` blocks become a placeholder
+    // <div.trak-html-frame> holding the raw source in textContent (HTML-escaped
+    // here, round-trips back to raw source via .textContent at mount). The
+    // post-mount pass (renderHtmlFramesIn) replaces it with a sandboxed
+    // <iframe srcdoc>. The source is NEVER injected into the host DOM — only
+    // into the iframe's null-origin srcdoc. Mirrors the mermaid seam exactly.
+    if (token && parseHtmlFrameInfo(token.info)) {
+      const { height } = parseHtmlFrameInfo(token.info)!
+      const heightAttr = height != null ? ` data-frame-height="${height}"` : ''
+      return `<div class="trak-html-frame"${heightAttr}>${escapeHtml(token.content)}</div>`
+    }
     const lang = token ? resolveHighlightLanguage(token.info) : null
     if (token && lang) {
       return `<pre><code class="language-${lang}" data-hl="${lang}">${escapeHtml(token.content)}</code></pre>`
@@ -133,6 +144,28 @@ function md(): MarkdownIt {
 
   mdSingleton = m
   return m
+}
+
+/**
+ * Recognise a ```html-frame``` fence and parse its optional sizing args, or
+ * null when the info string isn't an html-frame fence. Closed-syntax parser:
+ * the first word must be exactly `html-frame`; the only honoured arg is
+ * `h=<positive integer>` (initial / minimum pixel height). Anything else is
+ * ignored — fence args never reach the DOM as markup, only as a sanitised
+ * integer in a data attribute.
+ */
+export function parseHtmlFrameInfo(info: string): { height: number | null } | null {
+  const parts = info.trim().split(/\s+/)
+  if (parts[0] !== 'html-frame') return null
+  let height: number | null = null
+  for (const arg of parts.slice(1)) {
+    const m = /^h=(\d{1,5})$/.exec(arg)
+    if (m) {
+      const n = Number(m[1])
+      if (n > 0) height = n
+    }
+  }
+  return { height }
 }
 
 function escapeHtml(s: string): string {
@@ -190,5 +223,127 @@ export async function renderMermaidIn(container: HTMLElement): Promise<void> {
       block.classList.add('mermaid-error')
       block.before(note)
     }
+  }
+}
+
+// ─── TRAK-FRAMES: sandboxed html-frame rendering ──────────────────────────────
+//
+// SERVED design (scope eb7267d6 / exec 00f6424f). Mirrors the mermaid seam:
+// a fenced ```html-frame``` block becomes a `<div.trak-html-frame>` placeholder
+// (B1, above) whose textContent holds the raw source; this post-mount pass
+// replaces it with a sandboxed <iframe srcdoc>.
+//
+// Isolation (S1): the iframe is `sandbox="allow-scripts"` ONLY — no
+// allow-same-origin (so it loads at a unique null origin: no access to host
+// cookies, storage, or DOM), no allow-top-navigation, no allow-popups, no
+// allow-forms. A restrictive CSP is injected as the first child of the srcdoc
+// <head> as defence-in-depth (default-src 'none'; inline script/style only).
+//
+// Security (S4): the source is read via textContent (raw string, never parsed
+// as host markup) and injected ONLY into the iframe srcdoc, never the host DOM.
+// Auto-grow uses postMessage with a source-identity check
+// (event.source === iframe.contentWindow) + a typed-envelope allow-list, so a
+// sibling frame or the host can't spoof a resize for another frame.
+
+const HTML_FRAME_CSP =
+  "default-src 'none'; " +
+  "script-src 'unsafe-inline'; " +
+  "style-src 'unsafe-inline'; " +
+  "img-src data:; " +
+  "font-src data:; " +
+  "connect-src 'none'; " +
+  "frame-src 'none'; " +
+  "form-action 'none'; " +
+  "base-uri 'none'"
+
+// Default initial/min height when the fence gives no `h=` arg.
+const HTML_FRAME_DEFAULT_HEIGHT = 220
+
+// Bridge script injected into every frame: after load (and on any later DOM
+// resize) it posts its scrollHeight up to the host under a typed envelope. The
+// host matches the envelope's `type` against an allow-list and verifies the
+// event.source identity before honouring it.
+const HTML_FRAME_BRIDGE = `<script>(function(){
+  var post=function(){
+    try{
+      var h=Math.ceil(document.documentElement.scrollHeight);
+      parent.postMessage({__trakFrame:true,type:'frame-height',height:h},'*');
+    }catch(e){}
+  };
+  window.addEventListener('load',post);
+  if(window.ResizeObserver){new ResizeObserver(post).observe(document.documentElement);}
+  setTimeout(post,0);
+})();<\/script>`
+
+/** Compose the full srcdoc: CSP meta + bridge + user source, in a minimal doc. */
+function buildFrameSrcdoc(source: string): string {
+  return (
+    '<!doctype html><html><head>' +
+    `<meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">` +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>html,body{margin:0;padding:0;font-family:system-ui,sans-serif;' +
+    'color:#c9d1d9;background:transparent;box-sizing:border-box}*{box-sizing:inherit}</style>' +
+    '</head><body>' +
+    source +
+    HTML_FRAME_BRIDGE +
+    '</body></html>'
+  )
+}
+
+/**
+ * Replace every `.trak-html-frame` placeholder inside `container` with a
+ * sandboxed iframe. Idempotent: placeholders are tagged `data-mounted` and an
+ * already-mounted frame is left untouched (frames hold live state, unlike
+ * fire-and-forget mermaid). Each frame installs its own scoped height-bridge
+ * listener that honours only that frame's messages.
+ */
+export function renderHtmlFramesIn(container: HTMLElement): void {
+  const blocks = Array.from(
+    container.querySelectorAll<HTMLElement>('div.trak-html-frame:not([data-mounted])'),
+  )
+  for (const block of blocks) {
+    block.dataset.mounted = 'true'
+    // textContent round-trips the fence renderer's escaping → raw source.
+    const source = block.textContent ?? ''
+    const min = Number(block.dataset.frameHeight) || HTML_FRAME_DEFAULT_HEIGHT
+
+    const wrap = document.createElement('div')
+    wrap.className = 'trak-html-frame-mounted'
+
+    const iframe = document.createElement('iframe')
+    // S1 control-set: scripts only, NO same-origin / top-nav / popups / forms.
+    iframe.setAttribute('sandbox', 'allow-scripts')
+    iframe.setAttribute('loading', 'lazy')
+    iframe.setAttribute('referrerpolicy', 'no-referrer')
+    iframe.title = 'html-frame'
+    iframe.style.height = `${min}px`
+    iframe.srcdoc = buildFrameSrcdoc(source)
+
+    // B3: auto-grow. Source-identity check + typed envelope + type allow-list.
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow) return // not our frame
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+      if ((data as { __trakFrame?: unknown }).__trakFrame !== true) return
+      if ((data as { type?: unknown }).type !== 'frame-height') return // allow-list
+      const reported = (data as { height?: unknown }).height
+      if (typeof reported !== 'number' || !Number.isFinite(reported)) return
+      // Honour the fence-arg size as the floor; never shrink below it.
+      const next = Math.max(min, Math.min(Math.ceil(reported), 4000))
+      iframe.style.height = `${next}px`
+    }
+    window.addEventListener('message', onMessage)
+    // Best-effort teardown if the frame leaves the DOM (SolidJS re-renders the
+    // body by resetting innerHTML, which discards the iframe and its window).
+    const observer = new MutationObserver(() => {
+      if (!iframe.isConnected) {
+        window.removeEventListener('message', onMessage)
+        observer.disconnect()
+      }
+    })
+    if (container.parentNode) observer.observe(container, { childList: true, subtree: true })
+
+    wrap.appendChild(iframe)
+    block.replaceWith(wrap)
   }
 }

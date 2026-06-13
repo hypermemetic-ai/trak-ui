@@ -1,5 +1,5 @@
 import { createEffect } from 'solid-js'
-import { renderMarkdown, renderMermaidIn } from '@core/markdown'
+import { renderMarkdown, renderMermaidIn, renderHtmlFramesIn } from '@core/markdown'
 import { highlightCodeIn } from '@core/highlight'
 
 export interface MarkdownBodyProps {
@@ -24,6 +24,7 @@ export function MarkdownBody(props: MarkdownBodyProps) {
     if (!ref) return
     ref.innerHTML = html
     void renderMermaidIn(ref)
+    renderHtmlFramesIn(ref) // TRAK-FRAMES: sandboxed html-frame blocks → iframes
     void highlightCodeIn(ref)
   })
 

@@ -3,7 +3,7 @@
 // tests/markdown-screenshots.spec.ts against the `/?md-fixture` dev page.
 
 import { describe, expect, test } from 'bun:test'
-import { renderMarkdown } from '../src/core/markdown'
+import { renderMarkdown, parseHtmlFrameInfo } from '../src/core/markdown'
 
 describe('renderMarkdown', () => {
   test('renders headings and paragraphs', () => {
@@ -83,5 +83,43 @@ describe('renderMarkdown', () => {
   test('linkify turns bare URLs into anchors', () => {
     const html = renderMarkdown('see https://example.com today')
     expect(html).toContain('<a href="https://example.com">')
+  })
+
+  // ─── TRAK-FRAMES (B1): the html-frame fence rule ───────────────────────────
+
+  test('html-frame fences become trak-html-frame placeholders with escaped source', () => {
+    const html = renderMarkdown('```html-frame\n<button>hi</button>\n```')
+    expect(html).toContain('<div class="trak-html-frame"')
+    // Source is escaped into the placeholder textContent — never live markup.
+    expect(html).toContain('&lt;button&gt;hi&lt;/button&gt;')
+    expect(html).not.toContain('<button>hi</button>')
+  })
+
+  test('html-frame fence content cannot escape the placeholder (no host injection)', () => {
+    const html = renderMarkdown(
+      '```html-frame\n</div><script>alert(1)</script>\n```',
+    )
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('&lt;script&gt;')
+  })
+
+  test('html-frame fence honours an h= sizing arg', () => {
+    const html = renderMarkdown('```html-frame h=400\n<p>x</p>\n```')
+    expect(html).toContain('data-frame-height="400"')
+  })
+
+  test('html-frame fence without sizing has no height attr', () => {
+    const html = renderMarkdown('```html-frame\n<p>x</p>\n```')
+    expect(html).not.toContain('data-frame-height')
+  })
+
+  test('parseHtmlFrameInfo: recognises the fence and parses sizing', () => {
+    expect(parseHtmlFrameInfo('html-frame')).toEqual({ height: null })
+    expect(parseHtmlFrameInfo('html-frame h=320')).toEqual({ height: 320 })
+    expect(parseHtmlFrameInfo('html-frame h=abc')).toEqual({ height: null })
+    expect(parseHtmlFrameInfo('html-frame h=0')).toEqual({ height: null })
+    expect(parseHtmlFrameInfo('mermaid')).toBeNull()
+    expect(parseHtmlFrameInfo('html')).toBeNull()
+    expect(parseHtmlFrameInfo('htmlframe')).toBeNull()
   })
 })
