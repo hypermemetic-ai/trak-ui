@@ -593,6 +593,14 @@ export function DagView(props: { store: WorkloadStore }) {
       } else if (e.key === '=' || e.key === '+') {
         zoomTo(untrack(zoom) * ZOOM_STEP)
         e.preventDefault()
+      } else if (e.key === '[') {
+        // Shallower: dial the nesting depth down (mirrors the zoom keys).
+        stepDepth(-1)
+        e.preventDefault()
+      } else if (e.key === ']') {
+        // Deeper: dial the nesting depth up (toward All).
+        stepDepth(1)
+        e.preventDefault()
       }
     }
     const onKeyUp = (e: KeyboardEvent): void => {
@@ -905,6 +913,38 @@ export function DagView(props: { store: WorkloadStore }) {
     if (typeof localStorage !== 'undefined') localStorage.setItem('trak-ui.layout', id)
   }
 
+  // ── Nesting-depth picker ──────────────────────────────────────────────────
+  // Changing the depth reshapes the visible set, so route it through the FLIP
+  // reflow (cards glide to their new homes). Infinity = the open-driven "All".
+  const setDepth = (d: number): void => {
+    if (d === untrack(() => props.store.dagDepth())) return
+    reflow(() => props.store.setDagDepth(d))
+  }
+  /** The depth rungs the picker offers: 1..maxDepth, then "All". maxDepth is
+   *  the deepest level in the current tree; a flat tree (≤1) gets just All. */
+  const depthRungs = createMemo<number[]>(() => {
+    const max = props.store.maxDepth()
+    if (max <= 1) return []
+    return Array.from({ length: max - 1 }, (_, i) => i + 1)
+  })
+  /** Step the current depth by ±1 within [1, maxDepth] ∪ {All}. Stepping past
+   *  the deepest rung lands on All; stepping shallower from All lands on the
+   *  deepest finite rung. */
+  const stepDepth = (delta: number): void => {
+    const max = untrack(() => props.store.maxDepth())
+    if (max <= 1) return
+    const cur = untrack(() => props.store.dagDepth())
+    if (!Number.isFinite(cur)) {
+      // From All: shallower (delta<0) → deepest finite rung; deeper → stay All.
+      if (delta < 0) setDepth(max - 1)
+      return
+    }
+    const next = cur + delta
+    if (next < 1) return
+    if (next >= max) setDepth(Infinity)
+    else setDepth(next)
+  }
+
   const collapseAll = (): void =>
     reflow(() => {
       for (const id of [...props.store.open()]) props.store.collapse(id)
@@ -1077,6 +1117,42 @@ export function DagView(props: { store: WorkloadStore }) {
               ⟲ re-layout
             </button>
           </div>
+          {/* Nesting-depth picker: dial the "All" view down to N containment
+              levels. Only shown when the tree is deeper than one level. */}
+          <Show when={depthRungs().length > 0}>
+            <div
+              class="dag-depth-ctrl"
+              title="how many nesting levels to render (keys: [ shallower, ] deeper)"
+            >
+              <span class="dag-depth-label">depth</span>
+              <For each={depthRungs()}>
+                {(d) => (
+                  <button
+                    type="button"
+                    class={`dag-depth-rung ${
+                      props.store.dagDepth() === d ? 'active' : ''
+                    }`}
+                    title={`show ${d} nesting level${d === 1 ? '' : 's'} deep`}
+                    aria-pressed={props.store.dagDepth() === d}
+                    onClick={() => setDepth(d)}
+                  >
+                    {d}
+                  </button>
+                )}
+              </For>
+              <button
+                type="button"
+                class={`dag-depth-rung dag-depth-all ${
+                  Number.isFinite(props.store.dagDepth()) ? '' : 'active'
+                }`}
+                title="show the whole tree (no depth limit)"
+                aria-pressed={!Number.isFinite(props.store.dagDepth())}
+                onClick={() => setDepth(Infinity)}
+              >
+                All
+              </button>
+            </div>
+          </Show>
           {/* TE-16: one-click lenses + the fade|hide filter mode. Hide-mode
               prunes the canvas index itself — the layout shrinks. */}
           <div class="dag-lens-row">

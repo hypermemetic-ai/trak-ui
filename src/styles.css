@@ -508,6 +508,57 @@ body {
 }
 .dag-relayout:hover { color: #c9d1d9; border-color: #484f58; }
 
+/* ─── Nesting-depth picker (dial the All view down to N levels) ───────────── */
+
+.dag-depth-ctrl {
+  position: absolute;
+  top: 50px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  background: rgba(22, 27, 34, 0.92);
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.dag-depth-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #8b949e;
+  margin-right: 4px;
+}
+
+.dag-depth-rung {
+  background: transparent;
+  color: #8b949e;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  min-width: 22px;
+  text-align: center;
+  padding: 2px 7px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.dag-depth-rung:hover { color: #c9d1d9; background: #21262d; }
+.dag-depth-rung.active {
+  color: #c9d1d9;
+  background: #1f6feb;
+}
+.dag-depth-rung.active:hover { background: #2a7bff; }
+
+.dag-depth-all {
+  border-left: 1px solid #30363d;
+  border-radius: 0 6px 6px 0;
+  padding-left: 8px;
+  margin-left: 2px;
+}
+
 /* ─── Zones (lanes / waves / epic columns) ───────────────────────────────── */
 
 .dag-zone {

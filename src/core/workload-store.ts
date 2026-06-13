@@ -61,6 +61,8 @@ import {
   buildIndex,
   blockedIds,
   visibleIds,
+  depthLimitedIds,
+  maxTreeDepth,
   visibleEdges,
   visibleRelatesEdges,
   pruneOpenMulti,
@@ -160,8 +162,19 @@ export interface WorkloadStore {
   /** The union index re-rooted at the canvas tree root. */
   dagIndex: Accessor<DagIndex | null>
   edges: Accessor<DagEdge[]>
-  /** Ids visible on the canvas given the canvas root + open + archived. */
+  /** Ids visible on the canvas given the canvas root + open + archived.
+   *  When a finite nesting-depth limit is set (see dagDepth) this is instead
+   *  the whole tree clipped to that many containment levels. */
   visible: Accessor<Set<string>>
+  /** Nesting-depth limit for the canvas: a finite N renders only nodes within
+   *  N containment levels of the root (auto-revealed, open set ignored);
+   *  Infinity = the existing open-driven "All" view (the default). Session-
+   *  local (localStorage), never in the URL. */
+  dagDepth: Accessor<number>
+  setDagDepth: (d: number) => void
+  /** The deepest containment level under the current canvas root — the "All"
+   *  ceiling the depth picker offers (root's direct children = 1). */
+  maxDepth: Accessor<number>
   /** depends_on edges with both endpoints visible, minus hidden ones. */
   shownEdges: Accessor<VisibleEdge[]>
   /** relates_to edges with both endpoints visible — dimmed decoration. */
@@ -303,6 +316,35 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const [hiddenEdges, setHiddenEdges] = createSignal<string[]>(initial.hidden)
   const [zoom, setZoomRaw] = createSignal<number>(initial.zoom)
   const setZoom = (z: number): void => void setZoomRaw(clampZoom(z))
+
+  // Nesting-depth limit (session-local, NOT URL-tracked — deep links are
+  // unaffected, same discipline as the dossier's TE-12 depth choice). The
+  // stored token 'all' (or anything non-numeric/missing) maps to Infinity,
+  // preserving the open-driven default for first-time and legacy sessions.
+  const DAG_DEPTH_KEY = 'trak-ui.dag-depth'
+  const readStoredDagDepth = (): number => {
+    try {
+      const v =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(DAG_DEPTH_KEY) : null
+      if (v === null || v === 'all') return Infinity
+      const n = Number.parseInt(v, 10)
+      return Number.isFinite(n) && n >= 1 ? n : Infinity
+    } catch {
+      return Infinity
+    }
+  }
+  const [dagDepth, setDagDepthRaw] = createSignal<number>(readStoredDagDepth())
+  const setDagDepth = (d: number): void => {
+    const next = Number.isFinite(d) ? Math.max(1, Math.floor(d)) : Infinity
+    setDagDepthRaw(next)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DAG_DEPTH_KEY, Number.isFinite(next) ? String(next) : 'all')
+      }
+    } catch {
+      // Storage refused (private mode / quota) — the signal still holds it.
+    }
+  }
   const [noteCounts, setNoteCounts] = createSignal<Map<string, number>>(new Map())
   const [hoverNode, setHoverNode] = createSignal<string | null>(null)
   const [hoverEdge, setHoverEdge] = createSignal<string | null>(null)
@@ -341,7 +383,18 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
   const visible = createMemo<Set<string>>(() => {
     const idx = dagIndex()
     if (!idx) return new Set<string>()
+    const depth = dagDepth()
+    // Finite depth = the "dial down from All" view: the whole tree clipped to
+    // N levels, auto-revealed (open set ignored). Infinity keeps the existing
+    // open-driven walk so the default behavior is byte-identical.
+    if (Number.isFinite(depth)) return depthLimitedIds(idx, showArchived(), depth)
     return visibleIds(idx, openSet(), showArchived())
+  })
+
+  // The "All" ceiling the picker offers (deepest level under the canvas root).
+  const maxDepth = createMemo<number>(() => {
+    const idx = dagIndex()
+    return idx ? maxTreeDepth(idx, showArchived()) : 0
   })
 
   const hiddenSet = createMemo(() => new Set(hiddenEdges()))
@@ -1024,6 +1077,9 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     dagIndex,
     edges,
     visible,
+    dagDepth,
+    setDagDepth,
+    maxDepth,
     shownEdges,
     shownRelates,
     blocked,
