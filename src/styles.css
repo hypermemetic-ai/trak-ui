@@ -345,6 +345,11 @@ body {
 .dag-scroll.panning { cursor: grabbing; }
 .dag-scroll.panning * { cursor: grabbing !important; }
 
+/* DAG-LAB/physics: cards are grabbable (fling them) in the live sim. */
+.dag-scroll.physics .dag-node { cursor: grab; }
+.dag-scroll.physics.flinging,
+.dag-scroll.physics.flinging * { cursor: grabbing !important; }
+
 .dag-canvas {
   /* Sized by the dagre layout (the root-row carries explicit dimensions);
      wide graphs scroll horizontally, tall ones vertically. */

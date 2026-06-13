@@ -25,6 +25,7 @@
 
 import {
   createContext,
+  createEffect,
   createMemo,
   createSignal,
   onMount,
@@ -49,8 +50,9 @@ import {
   type DagNode,
   type VisibleEdge,
 } from '@core/dag'
-import { EMPTY_LAYOUT, type DagLayout, type Rect, type Size } from '@core/layout'
+import { EMPTY_LAYOUT, type DagLayout, type Pt, type Rect, type Size } from '@core/layout'
 import { LAYOUT_MODES, DEFAULT_LAYOUT_MODE, layoutMode } from '@core/layouts'
+import { createPhysicsSim } from '@core/layouts/physics-sim'
 import { resetStableLayout } from '@core/stable-layout'
 import { routeCross, roundedPath, polylineHitsRect, bezierRoute } from '@core/route'
 import { withFlip, FLIP_DURATION_MS } from '@core/flip'
@@ -560,6 +562,8 @@ export function DagView(props: { store: WorkloadStore }) {
   const [panning, setPanning] = createSignal(false)
   let panStart: { x: number; y: number; left: number; top: number } | null = null
   let panMoved = false
+  // Physics fling state (mode()==='physics'): the node grabbed by the cursor.
+  let physGrab: { id: string; x: number; y: number; moved: boolean } | null = null
 
   const isEditable = (t: EventTarget | null): boolean => {
     const el = t as HTMLElement | null
@@ -626,6 +630,36 @@ export function DagView(props: { store: WorkloadStore }) {
     const onPointerDown = (e: PointerEvent): void => {
       const middle = e.button === 1
       const spacePan = e.button === 0 && untrack(spaceHeld)
+      // Physics fling: a left press on a node CARD (not on its chips/buttons,
+      // not while a pan is armed) grabs that node. Falls through to the normal
+      // pan/click plumbing otherwise.
+      if (
+        e.button === 0 &&
+        !spacePan &&
+        untrack(isPhysics) &&
+        !untrack(spaceHeld)
+      ) {
+        const card = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+          '[data-node-id]',
+        )
+        // Buttons inside the card (expand chip, machine toggle) keep working.
+        const onControl = (e.target as HTMLElement | null)?.closest(
+          'button, a, input, select',
+        )
+        const id = card?.getAttribute('data-node-id')
+        if (card && id && !onControl) {
+          const w = clientToWorld(e.clientX, e.clientY)
+          if (w) {
+            e.preventDefault()
+            physGrab = { id, x: e.clientX, y: e.clientY, moved: false }
+            sim.grab(id, w)
+            setPhysDragging(true)
+            requestPhysicsTick()
+            el.setPointerCapture(e.pointerId)
+            return
+          }
+        }
+      }
       if (!middle && !spacePan) return
       e.preventDefault()
       e.stopPropagation()
@@ -635,6 +669,15 @@ export function DagView(props: { store: WorkloadStore }) {
       el.setPointerCapture(e.pointerId)
     }
     const onPointerMove = (e: PointerEvent): void => {
+      if (physGrab) {
+        const dx = e.clientX - physGrab.x
+        const dy = e.clientY - physGrab.y
+        if (Math.abs(dx) + Math.abs(dy) > 3) physGrab.moved = true
+        const w = clientToWorld(e.clientX, e.clientY)
+        if (w) sim.drag(w)
+        requestPhysicsTick()
+        return
+      }
       if (!panStart) return
       const dx = e.clientX - panStart.x
       const dy = e.clientY - panStart.y
@@ -643,6 +686,18 @@ export function DagView(props: { store: WorkloadStore }) {
       el.scrollTop = panStart.top - dy
     }
     const endPan = (e: PointerEvent): void => {
+      if (physGrab) {
+        // A real drag suppresses the trailing card click (reuse panMoved, the
+        // click-capture's suppression channel); a click without movement still
+        // navigates / selects the node.
+        if (physGrab.moved) panMoved = true
+        physGrab = null
+        sim.release()
+        setPhysDragging(false)
+        requestPhysicsTick()
+        if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+        return
+      }
       if (!panStart) return
       panStart = null
       setPanning(false)
@@ -689,10 +744,20 @@ export function DagView(props: { store: WorkloadStore }) {
   // reshuffle in stable mode (expand/collapse stay local).
   const [layoutEpoch, setLayoutEpoch] = createSignal(0)
 
-  const layout = createMemo<DagLayout>(() => {
-    layoutEpoch()
-    // The canvas index is the union re-rooted at the picked tree (TE-11);
-    // with the default (Workload) it is the union index unchanged.
+  // ── Live physics (DAG-LAB/physics) ────────────────────────────────────────
+  // The pure-compute contract can't animate, so the `physics` mode layers a
+  // stateful force sim driven by a requestAnimationFrame loop here: step() the
+  // sim each frame, push its layout() into `physicsLayout`, and the `layout`
+  // memo returns THAT instead of the one-shot compute while in physics mode.
+  // Fully isolated behind mode()==='physics' — the other modes are untouched.
+  const sim = createPhysicsSim()
+  const [physicsLayout, setPhysicsLayout] = createSignal<DagLayout>(EMPTY_LAYOUT)
+  const isPhysics = (): boolean => mode() === 'physics'
+
+  /** The pointer is mid-fling on a node (set by the card pointer handlers). */
+  const [physDragging, setPhysDragging] = createSignal(false)
+
+  const computeStatic = (): DagLayout => {
     const idx = props.store.dagIndex()
     if (!idx) return EMPTY_LAYOUT
     const t0 = performance.now()
@@ -710,7 +775,84 @@ export function DagView(props: { store: WorkloadStore }) {
         performance.now() - t0
     }
     return result
+  }
+
+  const layout = createMemo<DagLayout>(() => {
+    layoutEpoch()
+    // The canvas index is the union re-rooted at the picked tree (TE-11);
+    // with the default (Workload) it is the union index unchanged.
+    if (isPhysics()) return physicsLayout()
+    return computeStatic()
   })
+
+  // Seed the sim whenever the graph inputs change while physics is active.
+  // (Read every input so this effect tracks them; the seed preserves the
+  // positions of surviving nodes so a tweak doesn't teleport the whole graph.)
+  createEffect(() => {
+    if (!isPhysics()) return
+    const idx = props.store.dagIndex()
+    const input = {
+      index: idx,
+      open: props.store.openSet(),
+      showArchived: props.store.showArchived(),
+      edges: props.store.edges(),
+      sizes: sizes(),
+      viewportW: viewportW(),
+      viewportH: viewportH(),
+    }
+    layoutEpoch()
+    if (!idx) {
+      setPhysicsLayout(EMPTY_LAYOUT)
+      return
+    }
+    sim.seed({ ...input, index: idx })
+    setPhysicsLayout(sim.layout())
+    requestPhysicsTick()
+  })
+
+  // The rAF loop: step + publish while not settled (or while dragging).
+  // Idles itself when the sim comes to rest to spare the CPU; restarts on a
+  // drag or a reseed via requestPhysicsTick().
+  let rafId: number | null = null
+  const physicsFrame = (): void => {
+    rafId = null
+    if (!untrack(isPhysics)) return
+    sim.step()
+    setPhysicsLayout(sim.layout())
+    if (!sim.settled() || untrack(physDragging)) {
+      rafId = requestAnimationFrame(physicsFrame)
+    }
+  }
+  const requestPhysicsTick = (): void => {
+    if (rafId === null && typeof requestAnimationFrame !== 'undefined') {
+      rafId = requestAnimationFrame(physicsFrame)
+    }
+  }
+  const stopPhysics = (): void => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId)
+      rafId = null
+    }
+  }
+  // Stop the loop when leaving physics mode.
+  createEffect(() => {
+    if (!isPhysics()) stopPhysics()
+  })
+  onCleanup(stopPhysics)
+
+  /** Pointer client coords → WORLD coords (inverse of zoomAtPoint's
+   *  world=(scroll+pointer-pad)/zoom). Layout is normalized to a (0,0)
+   *  origin with a 24px pad, so this matches the rendered card positions. */
+  const clientToWorld = (clientX: number, clientY: number): Pt | null => {
+    const el = scrollEl
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    const z = untrack(zoom)
+    return {
+      x: (el.scrollLeft + (clientX - r.left) - CANVAS_PAD) / z,
+      y: (el.scrollTop + (clientY - r.top) - CANVAS_PAD) / z,
+    }
+  }
 
   // Playwright hooks (read-only) — mirror window.__trakStore.
   if (typeof window !== 'undefined') {
@@ -1011,7 +1153,9 @@ export function DagView(props: { store: WorkloadStore }) {
             <div class="dag-root-loading meta">loading {scopeTitle()}…</div>
           </Show>
           <div
-            class={`dag-scroll ${panning() ? 'panning' : spaceHeld() ? 'pannable' : ''}`}
+            class={`dag-scroll ${panning() ? 'panning' : spaceHeld() ? 'pannable' : ''} ${
+              isPhysics() ? 'physics' : ''
+            } ${physDragging() ? 'flinging' : ''}`}
             ref={scrollRef}
           >
             <div class="dag-canvas" ref={canvasEl}>

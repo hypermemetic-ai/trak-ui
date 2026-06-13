@@ -15,6 +15,7 @@ import { computeWaves } from './waves'
 import { computeTreemap } from './treemap'
 import { computeIcicle } from './icicle'
 import { computeForce } from './force'
+import { computePhysicsFrame } from './physics-sim'
 import { computeDiagonal } from './diagonal'
 import { computeOutline } from './outline'
 import { computeEpics } from './epics'
@@ -79,6 +80,13 @@ export const LAYOUT_MODES: LayoutMode[] = [
     name: 'force',
     blurb: 'Deterministic force-directed: clusters of related work emerge. [DAG-LAB/force]',
     compute: computeForce,
+  },
+  {
+    id: 'physics',
+    name: 'physics ✨',
+    blurb:
+      'Live force simulation — grab a node and fling it; the graph settles organically. [DAG-LAB/physics]',
+    compute: computePhysicsFrame,
   },
   {
     id: 'diagonal',
