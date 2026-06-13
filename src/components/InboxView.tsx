@@ -661,9 +661,9 @@ export function InboxView(props: InboxViewProps) {
               <button
                 type="button"
                 class="inbox-goto-dag"
-                onClick={() => store.setView('dag')}
+                onClick={() => store.openDossier(null)}
               >
-                back to the DAG →
+                back to the Workload →
               </button>
             </Show>
           </div>

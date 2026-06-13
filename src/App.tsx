@@ -2,7 +2,6 @@ import {
   createSignal,
   createMemo,
   createEffect,
-  For,
   Show,
   Switch,
   Match,
@@ -36,8 +35,6 @@ import { createInboxStore } from './core/inbox-store'
 import type { UserInfo } from './core/types'
 import type { TrakEvent } from './lib/trak/refs/types'
 import { LoginForm } from './components/LoginForm'
-import { DagView } from './components/DagView'
-import { DagPanel } from './components/DagPanel'
 import { InboxView } from './components/InboxView'
 import { DossierView } from './components/DossierView'
 import { SearchPalette, recordRecentVisit } from './components/SearchPalette'
@@ -372,10 +369,10 @@ export function App() {
         </Show>
         <header class="app-header">
           <span class="brand">trak · workload</span>
-          {/* Three destinations: the Workload dossier (TE-8, primary), the
-              execution-DAG canvas, and the approval inbox. The badge is the
-              live pending count (loads right after login, before the inbox
-              is ever opened). */}
+          {/* Two destinations: the Workload dossier (TE-8, primary — it
+              embeds the supported Execution DAG) and the approval inbox. The
+              badge is the live pending count (loads right after login, before
+              the inbox is ever opened). */}
           <nav class="app-nav">
             <button
               type="button"
@@ -383,13 +380,6 @@ export function App() {
               onClick={() => store()!.openDossier(null)}
             >
               Workload
-            </button>
-            <button
-              type="button"
-              class={`app-nav-link ${store()!.view() === 'dag' ? 'active' : ''}`}
-              onClick={() => store()!.setView('dag')}
-            >
-              DAG
             </button>
             <button
               type="button"
@@ -419,7 +409,7 @@ export function App() {
             ⌕ search
             <kbd>⌘K</kbd>
           </button>
-          <Show when={store()!.view() === 'dag' || store()!.view() === 'dossier'}>
+          <Show when={store()!.view() === 'dossier'}>
             <button
               type="button"
               class="dag-refresh"
@@ -429,58 +419,6 @@ export function App() {
             >
               {store()!.loading() ? 'refreshing…' : '↻ refresh'}
             </button>
-          </Show>
-          <Show when={store()!.view() === 'dag'}>
-          <label class="dag-show-archived">
-            <input
-              type="checkbox"
-              checked={store()!.showArchived()}
-              onChange={(e) => store()!.setShowArchived(e.currentTarget.checked)}
-            />
-            show archived
-          </label>
-          <Show when={store()!.edgesLoading()}>
-            <span class="meta">loading edges…</span>
-          </Show>
-          {/* Click-hidden dependency edges: count chip + restore-all, with a
-              per-edge unhide dropdown. Persisted via ?hid=. */}
-          <Show when={store()!.hiddenEdges().length > 0}>
-            <span class="dag-hidden-chip">
-              <details class="dag-hidden-details">
-                <summary>
-                  {store()!.hiddenEdges().length} edge
-                  {store()!.hiddenEdges().length === 1 ? '' : 's'} hidden
-                </summary>
-                <div class="dag-hidden-menu">
-                  <For each={store()!.hiddenEdges()}>
-                    {(key) => {
-                      const [up, down] = key.split('->')
-                      const title = (id?: string): string =>
-                        (id && store()!.node(id)?.title) || id || '?'
-                      return (
-                        <button
-                          type="button"
-                          class="dag-hidden-item"
-                          title="unhide this edge"
-                          onClick={() => store()!.unhideEdge(key)}
-                        >
-                          {title(up).slice(0, 24)} → {title(down).slice(0, 24)}
-                        </button>
-                      )
-                    }}
-                  </For>
-                </div>
-              </details>
-              <span class="dag-hidden-sep">·</span>
-              <button
-                type="button"
-                class="dag-hidden-restore"
-                onClick={() => store()!.restoreHiddenEdges()}
-              >
-                restore
-              </button>
-            </span>
-          </Show>
           </Show>
           {/* Subtle cutover observability: hover shows which path issued
               the session token (UT-W3). */}
@@ -503,12 +441,6 @@ export function App() {
           />
         </Show>
         <Switch>
-          <Match when={store()!.view() === 'dag'}>
-            <main class="dag-main">
-              <DagView store={store()!} />
-              <DagPanel store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
-            </main>
-          </Match>
           <Match when={store()!.view() === 'inbox'}>
             <main class="inbox-main">
               <InboxView inbox={inbox()!} store={store()!} conn={conn()!} />

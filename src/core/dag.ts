@@ -244,52 +244,6 @@ export function isExpandable(index: DagIndex, id: string, showArchived: boolean)
   return renderableChildren(index, id, showArchived).length > 0
 }
 
-/**
- * Nesting-depth-limited visibility: every node within `maxDepth` containment
- * levels of the root, FULLY revealed down to that level — independent of the
- * open set. The root's direct children are depth 1, their children depth 2,
- * and so on; a node at depth `maxDepth` renders but its children do not.
- *
- * This is the "dial the depth down from All" view: where `visibleIds` walks
- * only the manually-expanded (open) frontier, this auto-reveals the whole
- * tree clipped to N levels. `maxDepth` is clamped to ≥ 1; `Infinity` yields
- * the entire (archived-filtered) subtree. Archived subtrees are pruned the
- * same way `renderableChildren` prunes them.
- */
-export function depthLimitedIds(
-  index: DagIndex,
-  showArchived: boolean,
-  maxDepth: number,
-): Set<string> {
-  const out = new Set<string>()
-  const limit = Math.max(1, maxDepth)
-  const walk = (parentId: string, depth: number): void => {
-    for (const child of renderableChildren(index, parentId, showArchived)) {
-      out.add(child.id)
-      if (depth < limit) walk(child.id, depth + 1)
-    }
-  }
-  walk(index.rootId, 1)
-  return out
-}
-
-/** The deepest containment level reachable under the root (root's direct
- *  children = 1). Drives the depth picker's "All" ceiling. Cycle-safe;
- *  honors the archived filter. Returns 0 for an empty tree. */
-export function maxTreeDepth(index: DagIndex, showArchived: boolean): number {
-  let max = 0
-  const walk = (parentId: string, depth: number, seen: Set<string>): void => {
-    for (const child of renderableChildren(index, parentId, showArchived)) {
-      if (seen.has(child.id)) continue
-      if (depth > max) max = depth
-      seen.add(child.id)
-      walk(child.id, depth + 1, seen)
-    }
-  }
-  walk(index.rootId, 1, new Set())
-  return max
-}
-
 /** Re-root an index without rebuilding it (TE-11: the union index carries
  *  every loaded root's nodes in byId/childrenOf — only rootId steers the
  *  visibility walks). buildIndex's only rootId-dependent step is skipping

@@ -9,8 +9,6 @@ import {
   childCount,
   renderableChildren,
   visibleIds,
-  depthLimitedIds,
-  maxTreeDepth,
   isExpandable,
   pruneOpen,
   visibleEdges,
@@ -126,49 +124,6 @@ describe('visibility', () => {
     ])
     // a1 open but its parent a closed -> a1's children stay hidden.
     expect([...visibleIds(idx, new Set(['a1']), false)].sort()).toEqual(['a', 'b'])
-  })
-
-  test('depthLimitedIds clips the fully-revealed tree to N nesting levels', () => {
-    const idx = buildIndex(fixture(), ROOT)
-    // Depth 1: only the root's direct children (the existing "nothing open").
-    expect([...depthLimitedIds(idx, false, 1)].sort()).toEqual(['a', 'b'])
-    // Depth 2: children auto-revealed one level deeper, NO open set needed.
-    expect([...depthLimitedIds(idx, false, 2)].sort()).toEqual([
-      'a',
-      'a1',
-      'a2',
-      'b',
-      'b1',
-    ])
-    // Depth 3: the whole (non-archived) tree — a1x at level 3 shows.
-    expect([...depthLimitedIds(idx, false, 3)].sort()).toEqual([
-      'a',
-      'a1',
-      'a1x',
-      'a2',
-      'b',
-      'b1',
-    ])
-    // Beyond the deepest level is identical to it (nothing more to reveal).
-    expect([...depthLimitedIds(idx, false, 99)].sort()).toEqual([
-      ...depthLimitedIds(idx, false, 3),
-    ].sort())
-    // maxDepth clamps to ≥ 1.
-    expect([...depthLimitedIds(idx, false, 0)].sort()).toEqual(['a', 'b'])
-  })
-
-  test('depthLimitedIds honors the archived filter', () => {
-    const idx = buildIndex(fixture(), ROOT)
-    expect([...depthLimitedIds(idx, true, 1)].sort()).toEqual(['a', 'arch', 'b'])
-    expect([...depthLimitedIds(idx, true, 2)].sort()).toContain('archChild')
-    // Filter off: the archived subtree never appears at any depth.
-    expect([...depthLimitedIds(idx, false, 9)].sort()).not.toContain('archChild')
-  })
-
-  test('maxTreeDepth reports the deepest containment level', () => {
-    const idx = buildIndex(fixture(), ROOT)
-    expect(maxTreeDepth(idx, false)).toBe(3) // root → a → a1 → a1x
-    expect(maxTreeDepth(idx, true)).toBe(3) // archChild is at level 2
   })
 
   test('isExpandable respects the archived filter', () => {

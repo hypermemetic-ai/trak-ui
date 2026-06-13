@@ -1,5 +1,6 @@
-// Unit tests for the v5 (Dossier + DAG + Inbox destinations) URL contract.
-// The Dossier (TE-8) is the primary destination and the default at "/".
+// Unit tests for the v5 (Dossier + Inbox destinations) URL contract.
+// The Dossier (TE-8) is the primary destination and the default at "/";
+// the standalone DAG view is gone and legacy DAG links resolve to it.
 // Run with `bun test`.
 
 import { describe, expect, test } from 'bun:test'
@@ -33,13 +34,13 @@ describe('parseLocation', () => {
     expect(st.doc).toBe(A)
   })
 
-  test('/dag is the execution-DAG canvas', () => {
-    expect(parseLocation('/dag', '')).toEqual({ ...defaultUrlState(), view: 'dag' })
-    expect(parseLocation('/dag/', '')).toEqual({ ...defaultUrlState(), view: 'dag' })
+  test('the former /dag path falls through to the default dossier', () => {
+    expect(parseLocation('/dag', '')).toEqual(defaultUrlState())
+    expect(parseLocation('/dag/', '')).toEqual(defaultUrlState())
   })
 
   test('sel + open + hid + arch round out the full state', () => {
-    const st = parseLocation('/dag', `?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
+    const st = parseLocation('/', `?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
     expect(st.sel).toBe(A)
     expect(st.open).toEqual([B, C])
     expect(st.hidden).toEqual([HID_AB])
@@ -47,12 +48,12 @@ describe('parseLocation', () => {
   })
 
   test('hid dedupes, drops malformed entries, preserves order', () => {
-    const st = parseLocation('/dag', `hid=${A}~${B},,${C}~${B},${A}~${B},notakey`)
+    const st = parseLocation('/', `hid=${A}~${B},,${C}~${B},${A}~${B},notakey`)
     expect(st.hidden).toEqual([HID_AB, HID_CB])
   })
 
   test('open dedupes and drops empties, preserving order', () => {
-    const st = parseLocation('/dag', `open=${B},,${C},${B}`)
+    const st = parseLocation('/', `open=${B},,${C},${B}`)
     expect(st.open).toEqual([B, C])
   })
 
@@ -68,7 +69,7 @@ describe('parseLocation', () => {
   })
 
   test('the shared query params survive on every destination', () => {
-    for (const path of ['/inbox', '/dag', `/f/${C}`]) {
+    for (const path of ['/inbox', '/', `/f/${C}`]) {
       const st = parseLocation(path, `?sel=${A}&open=${B}&arch=1`)
       expect(st.sel).toBe(A)
       expect(st.open).toEqual([B])
@@ -76,9 +77,9 @@ describe('parseLocation', () => {
     }
   })
 
-  test('legacy /b/<id> maps the scope root to a canvas selection', () => {
+  test('legacy /b/<id> maps the scope root to a dossier selection', () => {
     const st = parseLocation(`/b/${A}`, '')
-    expect(st.view).toBe('dag') // the old "/" destination IS today's /dag
+    expect(st.view).toBe('dossier') // the old canvas destination is gone
     expect(st.sel).toBe(A)
     expect(st.open).toEqual([])
   })
@@ -86,10 +87,10 @@ describe('parseLocation', () => {
   test('legacy v1 ?focal wins over ?scope; scope falls back to its last id', () => {
     const focal = parseLocation('/', `scope=${A},${B}&view=graph&focal=${C}`)
     expect(focal.sel).toBe(C)
-    expect(focal.view).toBe('dag') // v1 links deep-linked the canvas
+    expect(focal.view).toBe('dossier') // legacy canvas links now land on the dossier
     const scope = parseLocation('/', `scope=${A},${B}&view=graph`)
     expect(scope.sel).toBe(B)
-    expect(scope.view).toBe('dag')
+    expect(scope.view).toBe('dossier')
   })
 
   test('legacy v1 params never steal an explicit destination', () => {
@@ -112,10 +113,6 @@ describe('serializeState', () => {
     expect(serializeState({ ...defaultUrlState(), doc: A })).toBe(`/f/${A}`)
   })
 
-  test('the DAG canvas serializes to "/dag"', () => {
-    expect(serializeState({ ...defaultUrlState(), view: 'dag' })).toBe('/dag')
-  })
-
   test('the inbox destination serializes to "/inbox"', () => {
     expect(serializeState({ ...defaultUrlState(), view: 'inbox' })).toBe('/inbox')
     expect(serializeState({ ...defaultUrlState(), view: 'inbox', sel: A })).toBe(
@@ -123,14 +120,14 @@ describe('serializeState', () => {
     )
   })
 
-  test('a non-dossier view ignores doc in the path (params still apply)', () => {
-    expect(serializeState({ ...defaultUrlState(), view: 'dag', doc: A })).toBe('/dag')
+  test('the inbox view ignores doc in the path (params still apply)', () => {
+    expect(serializeState({ ...defaultUrlState(), view: 'inbox', doc: A })).toBe('/inbox')
   })
 
   test('param order is deterministic: sel, open, hid, arch', () => {
     const st: UrlState = {
-      view: 'dag',
-      doc: null,
+      view: 'dossier',
+      doc: A,
       root: null,
       sel: A,
       open: [B, C],
@@ -138,26 +135,26 @@ describe('serializeState', () => {
       showArchived: true,
       zoom: 1,
     }
-    expect(serializeState(st)).toBe(`/dag?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
+    expect(serializeState(st)).toBe(`/f/${A}?sel=${A}&open=${B},${C}&hid=${A}~${B}&arch=1`)
   })
 
-  test('?root= (TE-11 canvas tree) serializes first and round-trips; null is omitted', () => {
-    expect(serializeState({ ...defaultUrlState(), view: 'dag', root: C })).toBe(
-      `/dag?root=${C}`,
+  test('?root= (TE-11 tree root) serializes first and round-trips; null is omitted', () => {
+    expect(serializeState({ ...defaultUrlState(), doc: A, root: C })).toBe(
+      `/f/${A}?root=${C}`,
     )
-    expect(serializeState({ ...defaultUrlState(), view: 'dag', root: C, sel: A })).toBe(
-      `/dag?root=${C}&sel=${A}`,
+    expect(serializeState({ ...defaultUrlState(), doc: A, root: C, sel: A })).toBe(
+      `/f/${A}?root=${C}&sel=${A}`,
     )
-    expect(parseLocation('/dag', `root=${C}`).root).toBe(C)
-    expect(parseLocation('/dag', '').root).toBeNull()
-    // Destination-independent: a dossier URL keeps the canvas tree.
     expect(parseLocation(`/f/${A}`, `root=${C}`).root).toBe(C)
+    expect(parseLocation('/', '').root).toBeNull()
+    // Destination-independent: a bare dossier URL keeps the tree root too.
+    expect(parseLocation('/', `root=${C}`).root).toBe(C)
   })
 
   test('open joins with literal commas (UUIDs are URL-safe)', () => {
     const st: UrlState = {
-      view: 'dag',
-      doc: null,
+      view: 'dossier',
+      doc: A,
       root: null,
       sel: null,
       open: [B, C],
@@ -165,13 +162,13 @@ describe('serializeState', () => {
       showArchived: false,
       zoom: 1,
     }
-    expect(serializeState(st)).toBe(`/dag?open=${B},${C}`)
+    expect(serializeState(st)).toBe(`/f/${A}?open=${B},${C}`)
   })
 
   test('hidden edges write `->` as `~` (pasteable, no percent-encoding)', () => {
     const st: UrlState = {
-      view: 'dag',
-      doc: null,
+      view: 'dossier',
+      doc: A,
       root: null,
       sel: null,
       open: [],
@@ -179,7 +176,7 @@ describe('serializeState', () => {
       showArchived: false,
       zoom: 1,
     }
-    expect(serializeState(st)).toBe(`/dag?hid=${A}~${B},${C}~${B}`)
+    expect(serializeState(st)).toBe(`/f/${A}?hid=${A}~${B},${C}~${B}`)
   })
 
   test('?z= zoom round-trips; default (1) is never serialized', () => {
@@ -205,9 +202,9 @@ describe('serializeState', () => {
 
   test('round trip: parse(serialize(s)) === s (all destinations)', () => {
     const states: UrlState[] = [
-      { view: 'dag', doc: null, root: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
+      { view: 'dossier', doc: A, root: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
       { view: 'inbox', doc: null, root: null, sel: A, open: [C, B], hidden: [HID_CB, HID_AB], showArchived: true, zoom: 1 },
-      { view: 'dag', doc: null, root: C, sel: A, open: [B], hidden: [], showArchived: false, zoom: 1 },
+      { view: 'dossier', doc: A, root: C, sel: A, open: [B], hidden: [], showArchived: false, zoom: 1 },
       { view: 'dossier', doc: A, root: B, sel: B, open: [C], hidden: [HID_AB], showArchived: false, zoom: 1 },
       { view: 'dossier', doc: null, root: null, sel: null, open: [], hidden: [], showArchived: false, zoom: 1 },
     ]
@@ -221,7 +218,7 @@ describe('serializeState', () => {
 
 describe('classifyTransition', () => {
   const base: UrlState = {
-    view: 'dag',
+    view: 'dossier',
     doc: null,
     root: null,
     sel: null,
@@ -235,11 +232,10 @@ describe('classifyTransition', () => {
     expect(classifyTransition(base, { ...base, open: [] })).toBe('none')
   })
 
-  test('destination switches push (back walks Dossier <-> DAG <-> Inbox)', () => {
+  test('destination switches push (back walks Dossier <-> Inbox)', () => {
     expect(classifyTransition(base, { ...base, view: 'inbox' })).toBe('push')
     expect(classifyTransition({ ...base, view: 'inbox' }, base)).toBe('push')
-    expect(classifyTransition(base, { ...base, view: 'dossier' })).toBe('push')
-    // Even when only sel changes alongside (open-in-DAG from a row).
+    // Even when only sel changes alongside (selecting a row from the inbox).
     expect(classifyTransition({ ...base, view: 'inbox' }, { ...base, sel: A })).toBe('push')
   })
 
@@ -288,8 +284,9 @@ describe('classifyTransition', () => {
   test('open change dominates sel/hid changes', () => {
     expect(
       classifyTransition(base, {
-        view: 'dag',
+        view: 'dossier',
         doc: null,
+        root: null,
         sel: A,
         open: [A],
         hidden: [HID_AB],

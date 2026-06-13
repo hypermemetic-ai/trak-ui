@@ -4,17 +4,18 @@
 // navigable state. workload-store wires it into the live signals; no
 // component imports from here directly.
 //
-// v5 shape — THREE destinations sharing one query contract. The Dossier
-// (TE-8, the bake-off winner) is the PRIMARY destination and the default:
+// v5 shape — TWO destinations sharing one query contract. The Dossier
+// (TE-8, the bake-off winner) is the PRIMARY destination and the default;
+// the standalone DAG view has been removed, and legacy DAG links now
+// resolve to the dossier:
 //
 //   /                        the Workload root's dossier (the default)
 //   /f/<facetId>             a facet's dossier (per-facet document page)
-//   /dag                     the execution DAG canvas (Workload by default)
 //   /inbox                   the approval inbox (pending queue)
-//   ?root=<facetId>          DAG canvas tree root (TE-11 root picker);
+//   ?root=<facetId>          working-set tree root (TE-11 root picker);
 //                            omitted for the Workload default (push:
 //                            switching trees is navigation)
-//   ?sel=<facetId>           selected facet -> DAG side panel (replace)
+//   ?sel=<facetId>           selected facet -> side panel (replace)
 //   ?open=<id,id,...>        expanded node set, comma-joined, order = the
 //                            order boxes were opened (push: expansion is
 //                            navigation into a working set)
@@ -22,7 +23,7 @@
 //                            key with `->` written as `~` so the deep link
 //                            stays human-pasteable (replace)
 //   ?arch=1                  show archived nodes (dimmed) (replace)
-//   ?z=<zoom>                DAG canvas zoom factor, clamped 0.2–2; omitted
+//   ?z=<zoom>                zoom factor, clamped 0.2–2; omitted
 //                            at 1 (replace — zoom is a viewing preference)
 //
 // Design notes:
@@ -32,27 +33,27 @@
 //  * UUIDs are URL-safe, so the open list is joined with literal commas
 //    (never percent-encoded) to keep deep links human-pasteable.
 //  * The query params are DESTINATION-INDEPENDENT: switching to /inbox or a
-//    dossier keeps the DAG's working set (sel/open/hid/arch/z) in the URL,
-//    so flipping back restores it exactly.
+//    dossier keeps the working set (sel/open/hid/arch/z) in the URL, so
+//    flipping back restores it exactly.
 //  * Legacy v2 routes (/b/<id>) and v1 queries (?scope&view&focal) carried
-//    a CANVAS selection — they map to the /dag destination with ?sel so the
-//    old links keep meaning what they meant. /inbox — removed in the v3
+//    a canvas selection — they now map to the dossier with ?sel so the old
+//    links still land somewhere real. /inbox — removed in the v3
 //    single-view rebuild — is a REAL destination again as of the inbox
 //    re-add (facet 9341b8bd).
 
 import { parseZoom, formatZoom, ZOOM_DEFAULT } from './zoom'
 
-export type View = 'dossier' | 'dag' | 'inbox'
+export type View = 'dossier' | 'inbox'
 
 export interface UrlState {
-  /** Which destination is showing: the dossier (primary), the execution DAG
-   *  canvas, or the approval inbox. */
+  /** Which destination is showing: the dossier (primary) or the approval
+   *  inbox. */
   view: View
   /** Dossier facet id (/f/<id>); null = the Workload root's dossier. */
   doc: string | null
-  /** DAG canvas tree root (TE-11); null = the Workload root (default). */
+  /** Working-set tree root (TE-11); null = the Workload root (default). */
   root: string | null
-  /** Selected facet id (drives the DAG side panel). */
+  /** Selected facet id (drives the side panel). */
   sel: string | null
   /** Expanded node ids, in the order they were opened. */
   open: string[]
@@ -60,7 +61,7 @@ export interface UrlState {
   hidden: string[]
   /** Reveal archived nodes/subtrees (dimmed). */
   showArchived: boolean
-  /** DAG canvas zoom factor (1 = 100%; clamped to 0.2–2 on parse). */
+  /** Zoom factor (1 = 100%; clamped to 0.2–2 on parse). */
   zoom: number
 }
 
@@ -80,16 +81,16 @@ export function defaultUrlState(): UrlState {
 /**
  * Parse a pathname + query string into UrlState.
  *
- * Accepts search strings with or without the leading `?`. "/dag" is the
- * execution-DAG canvas, "/inbox" the approval inbox, "/f/<id>" a facet's
- * dossier; every other pathname is the Workload dossier — unknown paths
- * behave like "/". Legacy paths/queries carried a CANVAS selection, so
- * they land on the /dag destination with ?sel best-effort:
+ * Accepts search strings with or without the leading `?`. "/inbox" is the
+ * approval inbox, "/f/<id>" a facet's dossier; every other pathname is the
+ * Workload dossier — unknown paths (including the former "/dag") behave like
+ * "/". Legacy paths/queries carried a canvas selection, so they land on the
+ * dossier destination with ?sel best-effort:
  *
- *   /b/<facetId>      -> /dag?sel=<id> (old scope root becomes the selection)
- *   ?focal=<id>       -> /dag, sel=<id>  (v1)
- *   ?scope=a,b,c      -> /dag, sel=c     (v1, last scope segment; focal wins)
- *   ?sel=<id>         -> sel=<id>        (v2+ param name is unchanged)
+ *   /b/<facetId>      -> dossier, sel=<id> (old scope root becomes the sel)
+ *   ?focal=<id>       -> dossier, sel=<id>  (v1)
+ *   ?scope=a,b,c      -> dossier, sel=c     (v1, last scope segment; focal wins)
+ *   ?sel=<id>         -> sel=<id>           (v2+ param name is unchanged)
  */
 export function parseLocation(pathname: string, searchString: string): UrlState {
   const state = defaultUrlState()
@@ -102,7 +103,6 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 
   // Destinations.
   if (path === '/inbox') state.view = 'inbox'
-  if (path === '/dag') state.view = 'dag'
   if (path.startsWith('/f/')) {
     const seg = decodeURIComponent(path.slice('/f/'.length))
     if (seg.length > 0) {
@@ -111,23 +111,24 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
     }
   }
 
-  // Legacy v2 scope route: /b/<facetId> — the scope root becomes a canvas
-  // selection (the old "/" destination IS today's /dag).
+  // Legacy v2 scope route: /b/<facetId> — the scope root becomes a
+  // selection on the dossier (the old canvas destination is gone).
   if (path.startsWith('/b/')) {
     const seg = decodeURIComponent(path.slice('/b/'.length))
     if (seg.length > 0) {
-      state.view = 'dag'
+      state.view = 'dossier'
       state.sel = seg
     }
   }
 
   // Legacy v1 query params — these deep-linked the canvas. They only steer
-  // the destination when the path didn't already choose one.
+  // the destination when the path didn't already choose one; the former
+  // canvas destination now resolves to the dossier.
   const pathChoseDest =
-    path === '/inbox' || path === '/dag' || path.startsWith('/f/') || path.startsWith('/b/')
+    path === '/inbox' || path.startsWith('/f/') || path.startsWith('/b/')
   const focal = params.get('focal')
   if (focal && focal.length > 0) {
-    if (!pathChoseDest) state.view = 'dag'
+    if (!pathChoseDest) state.view = 'dossier'
     state.sel = focal
   } else if (params.has('scope')) {
     const ids = (params.get('scope') ?? '')
@@ -135,13 +136,13 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
       .map((s) => s.trim())
       .filter((s) => s.length > 0)
     if (ids.length > 0) {
-      if (!pathChoseDest) state.view = 'dag'
+      if (!pathChoseDest) state.view = 'dossier'
       state.sel = ids[ids.length - 1]!
     }
   }
 
-  // Canvas tree root (TE-11) — destination-independent like the rest of
-  // the working-set params, so a dossier round-trip keeps the canvas tree.
+  // Working-set tree root (TE-11) — destination-independent like the rest of
+  // the working-set params, so a dossier round-trip keeps the tree.
   const rawRoot = params.get('root')
   if (rawRoot !== null && rawRoot.length > 0) state.root = rawRoot
 
@@ -185,18 +186,16 @@ export function parseLocation(pathname: string, searchString: string): UrlState 
 /**
  * Serialize UrlState to a pathname + query string with deterministic param
  * order (root, sel, open, hid, arch, z). Defaults are omitted; the default state
- * serializes to "/" (the Workload dossier). Destinations: "/f/<id>" for a
- * facet dossier, "/dag" for the canvas, "/inbox" for the inbox.
+ * serializes to "/" (the Workload dossier). Destinations: "/inbox" for the
+ * inbox, "/f/<id>" for a facet dossier, else "/" for the Workload dossier.
  */
 export function serializeState(state: UrlState): string {
   const base =
     state.view === 'inbox'
       ? '/inbox'
-      : state.view === 'dag'
-        ? '/dag'
-        : state.doc
-          ? `/f/${encodeURIComponent(state.doc)}`
-          : '/'
+      : state.doc
+        ? `/f/${encodeURIComponent(state.doc)}`
+        : '/'
   const parts: string[] = []
   if (state.root !== null && state.root.length > 0) {
     parts.push(`root=${encodeURIComponent(state.root)}`)
@@ -231,9 +230,9 @@ export type Transition = 'push' | 'replace' | 'none'
  * expanding/collapsing boxes are the primary navigation — the back button
  * walks destinations, the dossier trail, and the expansion history.
  *   * Identical -> none
- *   * view changed (Dossier <-> DAG <-> Inbox) -> push
+ *   * view changed (Dossier <-> Inbox) -> push
  *   * doc changed (dossier descent / crumbs) -> push
- *   * canvas root changed (TE-11 root picker) -> push (switching trees)
+ *   * working-set root changed (TE-11 root picker) -> push (switching trees)
  *   * open set changed -> push
  *   * sel / hid / arch / z only -> replace (selection, edge-hiding and zoom
  *     are preferences, not navigation)
