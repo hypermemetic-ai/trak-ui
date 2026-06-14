@@ -15,8 +15,33 @@
 import { createSignal, type Accessor } from 'solid-js'
 import type { TrakConnection } from './connection'
 import type { SessionStore } from './session'
-import type { Facet, TrakEvent } from '../lib/trak/refs/types'
-import { spawnedBy, groupByHome, type SpawnedItem, type SpawnedGroup } from './spawned'
+import type { Edge, Facet, TrakEvent } from '../lib/trak/refs/types'
+import type { DagEdge, DagNode } from './dag'
+import {
+  spawnedBy,
+  groupByHome,
+  toDagNodes,
+  interEdges,
+  type SpawnedItem,
+  type SpawnedGroup,
+} from './spawned'
+
+/** Bounded-concurrency map over a work list (mirrors the WorkloadStore's
+ *  links-fetch pool — keeps the inter-edge gather from flooding the stream). */
+async function pool<T>(
+  items: readonly T[],
+  size: number,
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0
+  const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next++]!
+      await run(item)
+    }
+  })
+  await Promise.all(workers)
+}
 
 export interface SpawnedStore {
   loading: Accessor<boolean>
@@ -25,6 +50,16 @@ export interface SpawnedStore {
   items: Accessor<SpawnedItem[]>
   /** The spawned set grouped by home (titles resolved via `titleOf`). */
   groups: Accessor<SpawnedGroup[]>
+  /** The gathered facets as flat DagNodes — the node-set the SPAWNED DAG
+   *  lays out. These back the renderer directly so spawned facets render
+   *  even when absent from the WorkloadStore's loaded subtree. */
+  nodes: Accessor<DagNode[]>
+  /** The INTER-edges of the gathered set: links whose BOTH endpoints are in
+   *  the set (the cross-home wiring). Empty until the per-node links fetch
+   *  lands; the DAG re-lays-out reactively when it does. */
+  edges: Accessor<DagEdge[]>
+  /** A links() fetch for the inter-edge gather is in flight. */
+  edgesLoading: Accessor<boolean>
   /** The conversation id the current data is for (null before first load). */
   conversationId: Accessor<string | null>
   /** Gather everything provenance-tagged to `conversationId`. Re-running with
@@ -46,14 +81,51 @@ export function createSpawnedStore(
   const [loading, setLoading] = createSignal(false)
   const [loadError, setLoadError] = createSignal<string | null>(null)
   const [items, setItems] = createSignal<SpawnedItem[]>([])
+  const [nodes, setNodes] = createSignal<DagNode[]>([])
+  const [edges, setEdges] = createSignal<DagEdge[]>([])
+  const [edgesLoading, setEdgesLoading] = createSignal(false)
   const [conversationId, setConversationId] = createSignal<string | null>(null)
 
   const groups = (): SpawnedGroup[] => groupByHome(items(), opts.titleOf)
+
+  // Gather the inter-edges of the spawned set: fetch each gathered facet's
+  // outgoing links, keep only edges whose BOTH endpoints are in the set. The
+  // cross-home edges (a build's depends_on into a sibling spike, a spike's
+  // supports back to the scope) are the whole point — they make the provenance
+  // set a DAG. Runs after the node-set lands; the layout re-runs reactively.
+  const gatherEdges = async (convId: string, set: ReadonlySet<string>): Promise<void> => {
+    if (set.size === 0) {
+      if (conversationId() === convId) setEdges([])
+      return
+    }
+    setEdgesLoading(true)
+    try {
+      const found: DagEdge[] = []
+      await pool([...set], 8, async (id) => {
+        try {
+          for await (const ev of conn.facet.links(id, 'outgoing', null) as AsyncGenerator<TrakEvent>) {
+            if (ev.type === 'link_detail' || ev.type === 'link_created') {
+              const e = ev.edge as Edge
+              found.push({ fromId: e.fromId, toId: e.toId, kind: e.kind })
+            }
+          }
+        } catch {
+          // Per-facet links() failure is non-fatal — the rest still wire up.
+        }
+      })
+      // A newer load() may have superseded this gather — drop stale results.
+      if (conversationId() !== convId) return
+      setEdges(interEdges(found, set))
+    } finally {
+      if (conversationId() === convId) setEdgesLoading(false)
+    }
+  }
 
   const load = async (convId: string): Promise<void> => {
     setConversationId(convId)
     setLoading(true)
     setLoadError(null)
+    setEdges([])
     try {
       // One tenant-wide grep across ALL statuses (status null) — same shape as
       // the inbox load, but unfiltered by status so closed/done artifacts show.
@@ -63,7 +135,14 @@ export function createSpawnedStore(
       }
       // A newer load() may have superseded this one mid-stream — drop stale.
       if (conversationId() !== convId) return
+      const spawnedFacets = facets.filter(
+        (f) => f.id !== convId && spawnedBy([f], convId).length > 0,
+      )
       setItems(spawnedBy(facets, convId))
+      setNodes(toDagNodes(spawnedFacets))
+      // Fan the inter-edge gather out in the background — the list/DAG paints
+      // immediately; edges fade in as the per-node links() calls return.
+      void gatherEdges(convId, new Set(spawnedFacets.map((f) => f.id)))
     } catch (err) {
       if (session.intercept(err)) return
       setLoadError(err instanceof Error ? err.message : String(err))
@@ -72,5 +151,15 @@ export function createSpawnedStore(
     }
   }
 
-  return { loading, loadError, items, groups, conversationId, load }
+  return {
+    loading,
+    loadError,
+    items,
+    groups,
+    nodes,
+    edges,
+    edgesLoading,
+    conversationId,
+    load,
+  }
 }

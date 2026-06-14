@@ -3,7 +3,8 @@
 // Run with `bun test`.
 
 import { describe, expect, test } from 'bun:test'
-import { conversationOf, spawnedBy, groupByHome } from '../src/core/spawned'
+import { conversationOf, spawnedBy, groupByHome, interEdges, toDagNodes } from '../src/core/spawned'
+import type { DagEdge } from '../src/core/dag'
 import type { Facet } from '../src/lib/trak/refs/types'
 
 const facet = (
@@ -117,5 +118,74 @@ describe('groupByHome', () => {
     const items = spawnedBy([facet('a', { conversation: CONV, parentId: 'home-x' })], CONV)
     const groups = groupByHome(items)
     expect(groups[0]!.homeTitle).toBeNull()
+  })
+})
+
+describe('interEdges (both-endpoints filter)', () => {
+  const set = new Set(['a', 'b', 'c'])
+  const e = (fromId: string, toId: string, kind = 'depends_on'): DagEdge => ({
+    fromId,
+    toId,
+    kind,
+  })
+
+  test('keeps an edge only when BOTH endpoints are in the set', () => {
+    const edges = [
+      e('a', 'b'), // both in — kept
+      e('a', 'z'), // z outside (cross-home, points at unspawned work) — dropped
+      e('z', 'a'), // z outside — dropped
+      e('c', 'b'), // both in — kept
+    ]
+    const got = interEdges(edges, set)
+    expect(got.map((x) => `${x.fromId}->${x.toId}`)).toEqual(['a->b', 'c->b'])
+  })
+
+  test('preserves the cross-home edges whose ends were both gathered', () => {
+    // The point of the gather: a build (in one home) depends_on a spike (in
+    // another) — different parents, but both spawned, so the edge survives.
+    const got = interEdges([e('build', 'spike')], new Set(['build', 'spike', 'scope']))
+    expect(got).toEqual([{ fromId: 'build', toId: 'spike', kind: 'depends_on' }])
+  })
+
+  test('drops self-edges', () => {
+    expect(interEdges([e('a', 'a')], set)).toEqual([])
+  })
+
+  test('dedups per (kind, from, to) but keeps distinct kinds', () => {
+    const edges = [e('a', 'b'), e('a', 'b'), e('a', 'b', 'relates_to')]
+    const got = interEdges(edges, set)
+    expect(got).toHaveLength(2)
+    expect(got.map((x) => x.kind).sort()).toEqual(['depends_on', 'relates_to'])
+  })
+
+  test('empty set yields no edges', () => {
+    expect(interEdges([e('a', 'b')], new Set())).toEqual([])
+  })
+
+  test('normalizes to bare DagEdge fields (strips any extras)', () => {
+    const got = interEdges([{ fromId: 'a', toId: 'b', kind: 'blocks', elided: true }], set)
+    expect(got).toEqual([{ fromId: 'a', toId: 'b', kind: 'blocks' }])
+  })
+})
+
+describe('toDagNodes', () => {
+  test('flattens facets to the DagNode shape', () => {
+    const got = toDagNodes([
+      facet('a', { conversation: CONV, parentId: 'home-1', status: 'done', title: 'A' }),
+    ])
+    expect(got).toHaveLength(1)
+    expect(got[0]!).toMatchObject({
+      id: 'a',
+      title: 'A',
+      status: 'done',
+      parentId: 'home-1',
+      owner: 'ben',
+    })
+  })
+
+  test('null parentId for a forest root, null body default', () => {
+    const got = toDagNodes([facet('r', { conversation: CONV, parentId: null })])
+    expect(got[0]!.parentId).toBeNull()
+    expect(got[0]!.body).toBeNull()
   })
 })

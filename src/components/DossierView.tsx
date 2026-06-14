@@ -82,6 +82,10 @@ const MARKER_FILL: Record<string, string> = { dep: '#8a93a6', blk: '#e08585', du
 function ScopeDagSvg(props: {
   layout: ScopeDagLayout
   store: WorkloadStore
+  /** Resolve a node id to its facet for title/status/hull labels. Defaults
+   *  to the WorkloadStore; the SPAWNED DAG passes its own gathered node-set
+   *  so provenance facets OUTSIDE the loaded subtree still resolve. */
+  nodeOf?: (id: string) => DagNode | undefined
   /** Static class for the <svg> — 'dossier-dag' (children) or
    *  'dossier-ctx-dag' (context). Test selectors scope on it. */
   svgClass: string
@@ -97,6 +101,10 @@ function ScopeDagSvg(props: {
   onOpen: (id: string) => void
 }) {
   const [hoverId, setHoverId] = createSignal<string | null>(null)
+  // Node resolver: the SPAWNED DAG's facets may live outside the WorkloadStore
+  // (gathered across the forest), so callers can inject their own lookup.
+  const resolve = (id: string): DagNode | undefined =>
+    (props.nodeOf ?? ((i: string) => props.store.node(i)))(id)
   // Navigating away swaps the layout — drop any stale hover trace with it.
   createEffect(() => {
     props.layout
@@ -179,14 +187,14 @@ function ScopeDagSvg(props: {
               onClick={() => props.onOpen(h.id)}
             >
               <title>
-                {props.store.node(h.id)?.title ?? h.label} — open this scope's dossier
+                {resolve(h.id)?.title ?? h.label} — open this scope's dossier
               </title>
               <rect x={h.x} y={h.y} width={h.w} height="20" rx="10" fill="transparent" />
               <circle
                 cx={h.x + 12}
                 cy={h.y + 11}
                 r="3.5"
-                fill={statusHex(props.store.node(h.id)?.status ?? '')}
+                fill={statusHex(resolve(h.id)?.status ?? '')}
               />
               <text
                 class="dossier-hull-label"
@@ -237,7 +245,7 @@ function ScopeDagSvg(props: {
       {/* nodes on top */}
       <For each={props.layout.nodes}>
         {(nd) => {
-          const n = (): DagNode | undefined => props.store.node(nd.id)
+          const n = (): DagNode | undefined => resolve(nd.id)
           const dim = (): boolean => {
             if (isHere(nd.id)) return false // you-are-here never dims
             const f2 = n()
@@ -632,6 +640,32 @@ export function DossierView(props: {
     if (id) void spawned.load(id)
   })
   const hasSpawned = createMemo<boolean>(() => spawned.items().length > 0)
+
+  // The SPAWNED set is a DAG, not a list: depends_on/supports/parent edges run
+  // among the gathered facets (TE-22 stacks on TE-21, builds depend on spikes,
+  // the spike supports the scope). Lay it out through the SAME flat renderer
+  // the Execution DAG uses (layoutScopeDag already takes an arbitrary node-set
+  // + edge-set), fed the gathered nodes + their inter-edges. Hide-mode drops
+  // filtered-out nodes here too. The list stays as a cheap fallback toggle.
+  const [spawnedView, setSpawnedView] = createSignal<'dag' | 'list'>('dag')
+  const spawnedNodeOf = (id: string): DagNode | undefined =>
+    spawned.nodes().find((n) => n.id === id) ?? props.store.node(id)
+  const spawnedLayout = createMemo<ScopeDagLayout | null>(() => {
+    const nodes = spawned.nodes()
+    if (nodes.length === 0) return null
+    let kids: readonly DagNode[] = nodes
+    let edges: readonly DagEdge[] = spawned.edges()
+    if (filterMode() === 'hide') {
+      const kept = nodes.filter(passes)
+      if (kept.length !== nodes.length) {
+        const cohort = new Set(nodes.map((n) => n.id))
+        const hidden = new Set([...cohort].filter((id) => !kept.some((k) => k.id === id)))
+        kids = kept
+        edges = collapseThroughHidden(spawned.edges(), cohort, hidden)
+      }
+    }
+    return layoutScopeDag(kids, edges)
+  })
 
   // ── Header toggles (TE-5 affordances) + archive ──────────────────────────
   const [actionError, setActionError] = createSignal<string | null>(null)
@@ -1517,15 +1551,74 @@ export function DossierView(props: {
                       <span class="hint">
                         {spawned.items().length} facet
                         {spawned.items().length === 1 ? '' : 's'} this conversation
-                        spawned (by provenance · meta.conversation) · grouped by home
+                        spawned (by provenance · meta.conversation)
+                        {spawnedView() === 'dag'
+                          ? ' · their inter-dependencies as a DAG'
+                          : ' · grouped by home'}
                       </span>
-                      <Show when={spawned.loading()}>
-                        <span class="dossier-edges-loading">gathering…</span>
+                      <Show when={spawned.loading() || spawned.edgesLoading()}>
+                        <span class="dossier-edges-loading">
+                          {spawned.loading() ? 'gathering…' : 'wiring edges…'}
+                        </span>
                       </Show>
+                      {/* DAG | List toggle — the DAG is the default; the flat
+                          grouped list stays one click away. */}
+                      <div
+                        class="dossier-depth-toggle"
+                        role="group"
+                        aria-label="Spawned view"
+                      >
+                        <button
+                          type="button"
+                          data-spawned-view="dag"
+                          class={spawnedView() === 'dag' ? 'on' : ''}
+                          aria-pressed={spawnedView() === 'dag'}
+                          title="the provenance set as a DAG (the default)"
+                          onClick={() => setSpawnedView('dag')}
+                        >
+                          DAG
+                        </button>
+                        <button
+                          type="button"
+                          data-spawned-view="list"
+                          class={spawnedView() === 'list' ? 'on' : ''}
+                          aria-pressed={spawnedView() === 'list'}
+                          title="the flat list, grouped by home"
+                          onClick={() => setSpawnedView('list')}
+                        >
+                          List
+                        </button>
+                      </div>
                     </div>
                     <Show when={spawned.loadError()}>
                       <p class="error">{spawned.loadError()}</p>
                     </Show>
+                    {/* ── DAG view: same renderer/lens as the Execution DAG ── */}
+                    <Show when={spawnedView() === 'dag'}>
+                      <Show
+                        when={spawnedLayout()}
+                        fallback={<p class="dossier-empty">gathering the provenance DAG…</p>}
+                      >
+                        {(lay) => (
+                          <div class="dossier-dag-panel dossier-spawned-dag-panel">
+                            <ScopeDagSvg
+                              layout={lay()}
+                              store={props.store}
+                              nodeOf={spawnedNodeOf}
+                              svgClass="dossier-dag dossier-spawned-dag"
+                              markerPrefix="dossier-spawned-arr"
+                              nodeAttr="data-dag-node"
+                              passes={passes}
+                              depState={depState}
+                              subCount={subCount}
+                              onOpen={go}
+                            />
+                          </div>
+                        )}
+                      </Show>
+                    </Show>
+                    {/* ── List fallback: the flat grouped list ─────────────── */}
+                    <Show when={spawnedView() === 'list'}>
                     <div class="dossier-spawned-groups">
                       <For each={spawned.groups()}>
                         {(g) => (
@@ -1577,6 +1670,7 @@ export function DossierView(props: {
                         )}
                       </For>
                     </div>
+                    </Show>
                   </section>
                 </Show>
 

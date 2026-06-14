@@ -11,6 +11,7 @@
 // when Build A (backend query-by-meta) lands, only the data source swaps.
 
 import type { Facet } from '../lib/trak/refs/types'
+import type { DagEdge, DagNode } from './dag'
 
 /** A facet that names this conversation in its provenance meta. */
 export interface SpawnedItem {
@@ -49,6 +50,46 @@ export function spawnedBy(facets: readonly Facet[], conversationId: string): Spa
     if (conversationOf(f) === conversationId) {
       out.push({ id: f.id, title: f.title, status: f.status, homeId: f.parentId ?? null })
     }
+  }
+  return out
+}
+
+/** Convert gathered facets to flat DagNodes (the shape the Execution-DAG
+ *  renderer + ScopeDagSvg lookups want). These nodes back the SPAWNED DAG
+ *  directly so the spawned facets render even when they are NOT in the
+ *  WorkloadStore's loaded subtree (the gather pulls from across the forest).
+ *  Order is preserved from the input. */
+export function toDagNodes(facets: readonly Facet[]): DagNode[] {
+  return facets.map((f) => ({
+    id: f.id,
+    title: f.title,
+    status: f.status,
+    parentId: f.parentId ?? null,
+    body: f.body ?? null,
+    meta: (f.meta ?? {}) as unknown as Record<string, unknown>,
+    owner: f.owner,
+    createdAt: f.createdAt,
+    updatedAt: f.updatedAt,
+  }))
+}
+
+/** The INTER-edges of a node-set: edges whose BOTH endpoints are in `ids`.
+ *  This is the cross-home wiring that makes the spawned set a DAG (a build's
+ *  depends_on into a spike, a spike's supports back to the scope, TE-22
+ *  stacked on TE-21). Edges with an endpoint OUTSIDE the gathered set are
+ *  dropped — they point at work this conversation did not spawn, so they have
+ *  no node to anchor to in this view. Self-edges drop. Deduped per
+ *  (kind, from, to). Order is preserved from the input. */
+export function interEdges(edges: readonly DagEdge[], ids: ReadonlySet<string>): DagEdge[] {
+  const out: DagEdge[] = []
+  const seen = new Set<string>()
+  for (const e of edges) {
+    if (e.fromId === e.toId) continue
+    if (!ids.has(e.fromId) || !ids.has(e.toId)) continue
+    const key = `${e.kind}:${e.fromId}|${e.toId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ fromId: e.fromId, toId: e.toId, kind: e.kind })
   }
   return out
 }
