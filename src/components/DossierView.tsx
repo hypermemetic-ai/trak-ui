@@ -916,7 +916,23 @@ export function DossierView(props: {
             <div class="dossier-doc">
               <Show
                 when={props.store.rootState() === 'error'}
-                fallback={<p class="meta">discovering the Workload root…</p>}
+                fallback={
+                  // TE-21: 'missing' = discovery succeeded but there is no
+                  // live home root (e.g. Workload archived and no other live
+                  // root resolved). Say so plainly instead of looping on the
+                  // "discovering…" text forever. Any live root would have been
+                  // picked by pickWorkloadRootId, so 'missing' now genuinely
+                  // means an empty/archived home — point at the root strip.
+                  <Show
+                    when={props.store.rootState() === 'missing'}
+                    fallback={<p class="meta">discovering the Workload root…</p>}
+                  >
+                    <p class="meta">
+                      No live home root — every root is archived. Pick a root
+                      from the strip above to view it.
+                    </p>
+                  </Show>
+                }
               >
                 <p class="error">{props.store.loadError()}</p>
               </Show>

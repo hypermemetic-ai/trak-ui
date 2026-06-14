@@ -27,14 +27,25 @@ export function liveRoots(all: readonly RootSummary[]): RootSummary[] {
 }
 
 /**
- * Identify the Workload root among the live roots: the root titled
+ * Identify the home root among the live roots: prefer the root titled
  * "Workload" (prefix match — the title may grow a suffix). Never hardcoded;
  * the VITE_WORKLOAD_ROOT env override is handled by the caller.
+ *
+ * TE-21: when no live root is titled "Workload" (e.g. Workload archived),
+ * fall back to a sensible live root — the first of orderRoots, else the
+ * first live root — instead of returning null. The Workload-title
+ * preference stays first, so there is no regression when Workload is live.
+ * Only a complete absence of live roots yields null.
  */
 export function pickWorkloadRootId(live: readonly RootSummary[]): string | null {
   const exact = live.find((r) => r.title === 'Workload')
   if (exact) return exact.id
-  return live.find((r) => r.title.startsWith('Workload'))?.id ?? null
+  const prefixed = live.find((r) => r.title.startsWith('Workload'))?.id
+  if (prefixed) return prefixed
+  // No Workload root at all — pick a live home root so the app still opens.
+  // orderRoots(live, null) is just live in stable title order; its head is
+  // the lowest-titled live root, which is a stable, deterministic choice.
+  return orderRoots(live, null)[0]?.id ?? null
 }
 
 /** Workload first (it is the execution tree and the home dossier), the

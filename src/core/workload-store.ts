@@ -623,9 +623,19 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
       if (seq !== refreshSeq) return
       const wl = ENV_ROOT ?? pickWorkloadRootId(live)
       if (!wl) {
+        // TE-21: no live home root resolved (pickWorkloadRootId only returns
+        // null when there are NO live roots at all). Still publish whatever
+        // roots discovery found so the sibling strip can render and the user
+        // can pick one; rootId stays null and DossierView shows the explicit
+        // "no live home root" message rather than looping on "discovering…".
+        setRoots(orderRoots(live, null))
+        setRootId(null)
         setRootState('missing')
         return
       }
+      // A live home root exists (Workload when present, else the first live
+      // root via the TE-21 fallback). Publish the ordered roots + the home id
+      // so otherRoots() renders the clickable sibling strip in every case.
       setRoots(orderRoots(live, wl))
       setRootId(wl)
       // Reload every root that was already loaded (plus Workload) so a

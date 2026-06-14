@@ -44,8 +44,23 @@ describe('pickWorkloadRootId', () => {
     expect(pickWorkloadRootId([r('p', 'Portfolio'), r('w', 'Workload v2')])).toBe('w')
   })
 
-  test('null when nothing matches', () => {
-    expect(pickWorkloadRootId([r('p', 'Portfolio'), r('s', 'Spec registry')])).toBeNull()
+  // TE-21: with no live "Workload" root, fall back to a sensible live root
+  // (the first of orderRoots — i.e. stable title order) so the app still
+  // opens instead of looping on "discovering the Workload root…".
+  test('falls back to a live root when no Workload title (stable title order)', () => {
+    // Portfolio < Spec registry alphabetically, so orderRoots(.., null) heads
+    // with Portfolio — the deterministic fallback pick.
+    expect(pickWorkloadRootId([r('s', 'Spec registry'), r('p', 'Portfolio')])).toBe('p')
+  })
+
+  test('fallback still prefers Workload when it is live (no regression)', () => {
+    expect(
+      pickWorkloadRootId([r('p', 'Portfolio'), r('w', 'Workload'), r('s', 'Spec registry')]),
+    ).toBe('w')
+  })
+
+  test('null only when there are no live roots at all', () => {
+    expect(pickWorkloadRootId([])).toBeNull()
   })
 })
 
