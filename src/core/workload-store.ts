@@ -229,6 +229,9 @@ export interface WorkloadStore {
   /** The USER toggling this is the authorization for a machine to pick up
    *  the work — meta_extra.machine_request via facet.update. */
   setMachineRequest: (facetId: string, requested: boolean) => Promise<void>
+  /** TE-22: set a facet's status via facet.update; the facet_updated echo
+   *  routes through applyFacet to keep the local map (and DAG) in sync. */
+  setStatus: (facetId: string, status: string) => Promise<void>
   archive: (facetId: string) => Promise<void>
 
   /** Apply a server-updated facet to the local map (e.g. an inbox approve
@@ -1003,6 +1006,15 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     }
   }
 
+  const setStatus = async (facetId: string, status: string): Promise<void> => {
+    for await (const ev of conn.facet.update(facetId, null, status, null) as AsyncGenerator<TrakEvent>) {
+      if (ev.type === 'facet_updated') applyUpdatedFacet(ev.facet)
+      if (ev.type === 'error') throw errorFromTrakEvent(ev)
+    }
+    // Flipping to archived may hide the open subtree / selection.
+    if (status.toLowerCase() === 'archived' && !untrack(showArchived)) pruneOpenNow()
+  }
+
   const archive = async (facetId: string): Promise<void> => {
     for await (const ev of conn.facet.update(facetId, null, 'archived', null) as AsyncGenerator<TrakEvent>) {
       if (ev.type === 'facet_updated') applyUpdatedFacet(ev.facet)
@@ -1071,6 +1083,7 @@ export function createWorkloadStore(conn: TrakConnection, session: SessionStore)
     ensureNoteCounts,
     addNote,
     setMachineRequest,
+    setStatus,
     archive,
     applyFacet: applyUpdatedFacet,
     hydrateFromLocation,

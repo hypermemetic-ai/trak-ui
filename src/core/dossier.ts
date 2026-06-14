@@ -39,15 +39,43 @@ export const STATUS_GROUPS: Record<StatusGroup, StatusGroupInfo> = {
 
 export const STATUS_GROUP_IDS = Object.keys(STATUS_GROUPS) as StatusGroup[]
 
+// ─── State ladder (TE-22: editable facet state) ─────────────────────────────
+
+/** The canonical, ordered ladder of facet states a user can set from the
+ *  status chip. `idea` is the new lowest rung (below `open`): a captured
+ *  thought not yet promoted to actionable work. The ladder is the single
+ *  source of truth for the editable status dropdown — anything enumerating
+ *  selectable states should read from here. */
+export const STATE_LADDER = [
+  'idea',
+  'open',
+  'ready',
+  'active',
+  'in-review',
+  'done',
+  'archived',
+] as const
+
+export type LadderState = (typeof STATE_LADDER)[number]
+
+/** True when `status` is one of the canonical ladder states (case-insensitive). */
+export function isLadderState(status: string): status is LadderState {
+  return (STATE_LADDER as readonly string[]).includes(status.toLowerCase())
+}
+
 /** Free-text status → pastel group. Identical to the prototype's `grp()`
  *  with this repo's statuses folded in (ready = approved-to-start = queued;
- *  archived reads as closed). Unknown statuses read as queued. */
+ *  idea = pre-actionable, reads as queued; archived reads as closed).
+ *  in-review is work in flight (active). Unknown statuses read as queued. */
 export function statusGroup(status: string): StatusGroup {
   switch (status.toLowerCase()) {
     case 'active':
     case 'open':
     case 'epic':
+    case 'in-review':
+    case 'in_review':
       return 'active'
+    case 'idea':
     case 'pending':
     case 'new':
     case 'undecided':

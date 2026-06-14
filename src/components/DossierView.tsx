@@ -32,6 +32,7 @@ import { LensBar } from './LensBar'
 import {
   STATUS_GROUPS,
   STATUS_GROUP_IDS,
+  STATE_LADDER,
   statusGroup,
   statusHex,
   subtreeProgress,
@@ -619,10 +620,12 @@ export function DossierView(props: {
   // ── Header toggles (TE-5 affordances) + archive ──────────────────────────
   const [actionError, setActionError] = createSignal<string | null>(null)
   const [confirmingArchive, setConfirmingArchive] = createSignal(false)
+  const [statusMenuOpen, setStatusMenuOpen] = createSignal(false)
   createEffect(() => {
     docId() // reset transient state on navigation
     setActionError(null)
     setConfirmingArchive(false)
+    setStatusMenuOpen(false)
     if (mainEl) mainEl.scrollTop = 0
   })
 
@@ -690,6 +693,37 @@ export function DossierView(props: {
     }
     await attempt()
   }
+
+  // TE-22: editable facet state — set status via the chip dropdown. Optimistic:
+  // applyFacet (in setStatus) flips the live DAG node; if the facet isn't in the
+  // store map (lone fetched doc) we patch the fetched signal directly.
+  const changeStatus = async (next: string): Promise<void> => {
+    const f = facet()
+    setStatusMenuOpen(false)
+    if (!f || f.status.toLowerCase() === next.toLowerCase()) return
+    setActionError(null)
+    const attempt = async (): Promise<void> => {
+      try {
+        await props.store.setStatus(f.id, next)
+        if (!props.store.node(f.id)) setFetched({ ...f, status: next })
+      } catch (err) {
+        if (props.store.session.intercept(err, attempt)) return
+        setActionError(err instanceof Error ? err.message : String(err))
+      }
+    }
+    await attempt()
+  }
+
+  // Close the status dropdown on any outside click (the chip/menu stop
+  // propagation, so a bubbled click means "outside").
+  createEffect(() => {
+    if (!statusMenuOpen()) return
+    const close = (): void => {
+      setStatusMenuOpen(false)
+    }
+    document.addEventListener('click', close)
+    onCleanup(() => document.removeEventListener('click', close))
+  })
 
   // ── Navigation helpers ────────────────────────────────────────────────────
   const go = (id: string | null): void => props.store.openDossier(id)
@@ -993,12 +1027,49 @@ export function DossierView(props: {
                 {/* header */}
                 <h1 class="dossier-title">{f().title}</h1>
                 <div class="dossier-chip-row">
-                  <span
-                    class="dossier-chip status"
-                    style={{ background: statusHex(f().status) }}
-                  >
-                    {f().status}
-                  </span>
+                  {/* TE-22: editable facet state — click the chip for the
+                      state-ladder dropdown; selecting persists via facet.update. */}
+                  <div class="dossier-status-edit">
+                    <button
+                      type="button"
+                      class="dossier-chip status dossier-status-chip"
+                      style={{ background: statusHex(f().status) }}
+                      aria-haspopup="listbox"
+                      aria-expanded={statusMenuOpen()}
+                      title="change state"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setStatusMenuOpen((v) => !v)
+                      }}
+                    >
+                      {f().status}
+                      <span class="dossier-status-caret">▾</span>
+                    </button>
+                    <Show when={statusMenuOpen()}>
+                      <ul class="dossier-status-menu" role="listbox">
+                        <For each={STATE_LADDER}>
+                          {(s) => (
+                            <li role="option" aria-selected={f().status.toLowerCase() === s}>
+                              <button
+                                type="button"
+                                class={`dossier-status-option ${f().status.toLowerCase() === s ? 'on' : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void changeStatus(s)
+                                }}
+                              >
+                                <span
+                                  class="dossier-status-swatch"
+                                  style={{ background: statusHex(s) }}
+                                />
+                                {s}
+                              </button>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                  </div>
                   <span class="dossier-chip">
                     <code>{shortId(f().id)}</code>
                   </span>
