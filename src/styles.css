@@ -1948,6 +1948,99 @@ body {
 .dossier-dep-marker { font-size: 11px; flex-shrink: 0; }
 .dossier-dep-marker.ready { color: #4d8a57; }
 .dossier-dep-marker.blocked { color: #e3645b; }
+
+/* CONV-GATHER: the Spawned panel — provenance-gathered artifacts grouped by
+   home. The TOC tab carries a small count pill; each group leads with its
+   (clickable) home and its spawned rows mirror the sub-issue row styling. */
+.dossier-toc-n {
+  font-size: 10px;
+  color: #8a93a6;
+  background: #1c2230;
+  border-radius: 9px;
+  padding: 0 6px;
+  margin-left: 4px;
+}
+.dossier-spawned-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dossier-spawned-group {
+  border: 1px solid #1f2430;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #11141b;
+}
+.dossier-spawned-home {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #0e1118;
+  border-bottom: 1px solid #1a1f2b;
+}
+.dossier-spawned-home-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #d4dae6;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0;
+}
+.dossier-spawned-home-link:hover { color: #fff; }
+.dossier-spawned-home-arrow { color: #5b6475; }
+.dossier-spawned-home-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b9c0ce;
+}
+.dossier-spawned-home-n {
+  margin-left: auto;
+  font-size: 10px;
+  color: #8a93a6;
+  background: #1c2230;
+  border-radius: 9px;
+  padding: 1px 7px;
+}
+.dossier-spawned-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 14px;
+  cursor: pointer;
+  background: none;
+  border: none;
+  border-bottom: 1px solid #1a1f2b;
+  font-size: 13px;
+  text-align: left;
+  color: inherit;
+}
+.dossier-spawned-row:last-of-type { border-bottom: none; }
+.dossier-spawned-row:hover { background: #161a24; }
+.dossier-spawned-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #d4dae6;
+}
+.dossier-spawned-sid {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 10px;
+  color: #5b6475;
+}
+.dossier-spawned-stat {
+  font-size: 10.5px;
+  color: #8a93a6;
+  width: 76px;
+  text-align: right;
+  flex-shrink: 0;
+}
 .dossier-hidden-note {
   font-size: 11.5px;
   color: #5b6475;

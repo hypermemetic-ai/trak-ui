@@ -51,6 +51,7 @@ import {
 } from '@core/dossier'
 import { layoutSubtreeDag } from '@core/subtree-dag'
 import { dagDepth, setDagDepth } from '@core/dag-depth'
+import { createSpawnedStore } from '@core/spawned-store'
 import { pendingSectionJump, clearSectionJump } from '@core/section-jump'
 import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
@@ -616,6 +617,21 @@ export function DossierView(props: {
     if (!id) return null
     return depGroups(id, props.store.edges(), (other) => !!props.store.node(other))
   })
+
+  // ── CONV-GATHER: what this conversation spawned (provenance-gathered) ─────
+  // A conversation facet's work is scattered OUT in the forest and linked back
+  // via `meta.conversation`; the parent_id subtree alone renders it ~empty.
+  // This gathers the provenance-tagged artifacts via the tenant-wide grep
+  // (all statuses, filtered client-side) and the panel renders them grouped by
+  // home. Lazy per open facet; home titles resolve through the live store.
+  const spawned = createSpawnedStore(props.conn, props.store.session, {
+    titleOf: (id) => props.store.node(id)?.title,
+  })
+  createEffect(() => {
+    const id = docId()
+    if (id) void spawned.load(id)
+  })
+  const hasSpawned = createMemo<boolean>(() => spawned.items().length > 0)
 
   // ── Header toggles (TE-5 affordances) + archive ──────────────────────────
   const [actionError, setActionError] = createSignal<string | null>(null)
@@ -1198,6 +1214,14 @@ export function DossierView(props: {
                   <button type="button" onClick={() => scrollToSection('dossier-sec-deps')}>
                     Dependencies
                   </button>
+                  <Show when={hasSpawned()}>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('dossier-sec-spawned')}
+                    >
+                      Spawned <span class="dossier-toc-n">{spawned.items().length}</span>
+                    </button>
+                  </Show>
                   <button type="button" onClick={() => scrollToSection('dossier-sec-notes')}>
                     Notes
                   </button>
@@ -1484,6 +1508,77 @@ export function DossierView(props: {
                     </div>
                   </Show>
                 </section>
+
+                {/* ── Spawned (CONV-GATHER) — provenance-gathered artifacts ── */}
+                <Show when={hasSpawned()}>
+                  <section id="dossier-sec-spawned" class="dossier-section">
+                    <div class="dossier-sec-head">
+                      Spawned
+                      <span class="hint">
+                        {spawned.items().length} facet
+                        {spawned.items().length === 1 ? '' : 's'} this conversation
+                        spawned (by provenance · meta.conversation) · grouped by home
+                      </span>
+                      <Show when={spawned.loading()}>
+                        <span class="dossier-edges-loading">gathering…</span>
+                      </Show>
+                    </div>
+                    <Show when={spawned.loadError()}>
+                      <p class="error">{spawned.loadError()}</p>
+                    </Show>
+                    <div class="dossier-spawned-groups">
+                      <For each={spawned.groups()}>
+                        {(g) => (
+                          <div class="dossier-spawned-group" data-home-id={g.homeId ?? ''}>
+                            <div class="dossier-spawned-home">
+                              <Show
+                                when={g.homeId}
+                                fallback={<span class="dossier-spawned-home-name">forest root</span>}
+                              >
+                                {(homeId) => (
+                                  <button
+                                    type="button"
+                                    class="dossier-spawned-home-link"
+                                    title={g.homeTitle ?? homeId()}
+                                    onClick={() => go(homeId())}
+                                  >
+                                    <span class="dossier-spawned-home-arrow">↖</span>
+                                    <span class="dossier-spawned-home-name">
+                                      {g.homeTitle ? codeOf(g.homeTitle) : shortId(homeId())}
+                                    </span>
+                                  </button>
+                                )}
+                              </Show>
+                              <span class="dossier-spawned-home-n">{g.items.length}</span>
+                            </div>
+                            <div class="dossier-spawned-list">
+                              <For each={g.items}>
+                                {(it) => (
+                                  <button
+                                    type="button"
+                                    class="dossier-spawned-row"
+                                    data-spawned-id={it.id}
+                                    title={it.title}
+                                    onClick={() => go(it.id)}
+                                  >
+                                    <span
+                                      class="dossier-dot"
+                                      style={{ background: statusHex(it.status) }}
+                                      title={it.status}
+                                    />
+                                    <span class="dossier-spawned-title">{it.title}</span>
+                                    <span class="dossier-spawned-sid">{shortId(it.id)}</span>
+                                    <span class="dossier-spawned-stat">{it.status}</span>
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </section>
+                </Show>
 
                 {/* ── Notes (discuss thread, below the body sections) ──── */}
                 <section id="dossier-sec-notes" class="dossier-section">
