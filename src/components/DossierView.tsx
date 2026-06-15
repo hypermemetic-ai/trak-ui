@@ -59,6 +59,7 @@ import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
 import { MarkdownBody } from './MarkdownBody'
 import { NotesThread } from './NotesThread'
+import { RawFacetDrawer } from './RawFacetDrawer'
 
 /** Edge-kind rendering table (the prototype's KIND map). Marker values are
  *  SUFFIXES — each ScopeDagSvg instance prefixes them with its own marker
@@ -686,11 +687,15 @@ export function DossierView(props: {
   const [actionError, setActionError] = createSignal<string | null>(null)
   const [confirmingArchive, setConfirmingArchive] = createSignal(false)
   const [statusMenuOpen, setStatusMenuOpen] = createSignal(false)
+  // TE-24: the "raw" lens — a non-modal side drawer showing this facet's body
+  // source + meta. Additive (the Document view is untouched); resets on nav.
+  const [rawOpen, setRawOpen] = createSignal(false)
   createEffect(() => {
     docId() // reset transient state on navigation
     setActionError(null)
     setConfirmingArchive(false)
     setStatusMenuOpen(false)
+    setRawOpen(false)
     if (mainEl) mainEl.scrollTop = 0
   })
 
@@ -1189,6 +1194,22 @@ export function DossierView(props: {
                       ⤢ view on canvas
                     </button>
                   </Show>
+                  {/* TE-24: open the raw lens — body source + pretty meta in a
+                      side pop-out. Additive; the Document view stays put. */}
+                  <button
+                    type="button"
+                    class={`dossier-chip dossier-toggle dossier-raw-toggle ${rawOpen() ? 'on' : ''}`}
+                    aria-pressed={rawOpen()}
+                    data-raw-toggle
+                    title={
+                      rawOpen()
+                        ? 'close the raw source view'
+                        : 'view the raw body source + meta in a side panel'
+                    }
+                    onClick={() => setRawOpen((v) => !v)}
+                  >
+                    {rawOpen() ? '⟩ raw' : '⟨ raw'}
+                  </button>
                 </div>
                 <Show when={actionError()}>
                   <p class="error">{actionError()}</p>
@@ -1742,6 +1763,11 @@ export function DossierView(props: {
           </Show>
         </Show>
       </main>
+
+      {/* ── TE-24 raw lens — additive side drawer (body source + meta) ──── */}
+      <Show when={rawOpen() && facet()}>
+        {(f) => <RawFacetDrawer facet={f()} onClose={() => setRawOpen(false)} />}
+      </Show>
     </div>
   )
 }
