@@ -58,6 +58,15 @@ import { GROUP_AXES, AXIS_LABELS, type GroupAxis } from '@core/spawned'
 import { createRelationshipsStore } from '@core/relationships-store'
 import { relArrow, relCount, type RelGroup } from '@core/relationships'
 import { createScopeForceSim } from '@core/scope-force'
+import {
+  type ViewBox,
+  fitView,
+  clientToView as clientToViewBox,
+  wheelZoomView,
+  zoomView,
+  panView,
+  ZOOM_STEP,
+} from '@core/dag-canvas'
 import { pendingSectionJump, clearSectionJump } from '@core/section-jump'
 import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
@@ -84,12 +93,17 @@ const edgeKind = (kind: string) => EDGE_KIND[kind] ?? EDGE_KIND['relates_to']!
 const MARKER_FILL: Record<string, string> = { dep: '#8a93a6', blk: '#e08585', dup: '#c39ad6' }
 
 /**
- * One auto-laid-out scope DAG as SVG — shared by the dossier's Execution DAG
- * (this scope's children) and the Context section (TE-10: the PARENT's
- * execution DAG with a you-are-here marker on the current facet). Owns its
- * hover trace state; geometry comes from layoutScopeDag.
+ * One auto-laid-out scope DAG as SVG, wrapped in a shared zoom/pan/physics
+ * CANVAS — the SINGLE reusable component behind every interactive DAG on the
+ * dossier (TE-29): the Execution DAG (this scope's children), the SPAWNED DAG
+ * (provenance-gathered artifacts), and the static Context mini-dag (TE-10: the
+ * PARENT's execution DAG with a you-are-here marker). All three render the same
+ * geometry (layoutScopeDag) inside the same canvas; the interactive ones share
+ * one wheel-zoom / empty-canvas-pan / live-physics implementation by REUSE, not
+ * duplication. Owns its hover-trace + viewBox state; the zoom math is pure
+ * (core/dag-canvas.ts) and unit-tested.
  */
-function ScopeDagSvg(props: {
+function DagCanvas(props: {
   layout: ScopeDagLayout
   store: WorkloadStore
   /** Resolve a node id to its facet for title/status/hull labels. Defaults
@@ -126,16 +140,11 @@ function ScopeDagSvg(props: {
   const resolve = (id: string): DagNode | undefined =>
     (props.nodeOf ?? ((i: string) => props.store.node(i)))(id)
   // ── Feature 1: zoom/pan viewBox (interactive instances only) ──────────────
-  const ZOOM_MIN = 0.2
-  const ZOOM_MAX = 5
   // The natural box (CSS on-screen size stays layout.width/height; the viewBox
-  // alone zooms/pans the content). Initialized to the full layout.
-  const [view, setView] = createSignal<{ x: number; y: number; w: number; h: number }>({
-    x: 0,
-    y: 0,
-    w: props.layout.width,
-    h: props.layout.height,
-  })
+  // alone zooms/pans the content). Math lives in core/dag-canvas.ts.
+  const [view, setView] = createSignal<ViewBox>(
+    fitView({ width: props.layout.width, height: props.layout.height }),
+  )
   let svgEl: SVGSVGElement | undefined
   let lastLayoutKey = ''
   // Re-fit whenever the layout's natural size changes (depth toggle, data) —
@@ -145,45 +154,25 @@ function ScopeDagSvg(props: {
     const key = `${Math.round(props.layout.width)}x${Math.round(props.layout.height)}`
     if (key === lastLayoutKey) return
     lastLayoutKey = key
-    setView({ x: 0, y: 0, w: props.layout.width, h: props.layout.height })
+    setView(fitView({ width: props.layout.width, height: props.layout.height }))
   })
 
   /** Map a client (screen) point to current viewBox coordinates. */
   const clientToView = (clientX: number, clientY: number): { x: number; y: number } => {
     const v = view()
     if (!svgEl) return { x: v.x, y: v.y }
-    const r = svgEl.getBoundingClientRect()
-    const fx = r.width > 0 ? (clientX - r.left) / r.width : 0
-    const fy = r.height > 0 ? (clientY - r.top) / r.height : 0
-    return { x: v.x + fx * v.w, y: v.y + fy * v.h }
+    return clientToViewBox(v, svgEl.getBoundingClientRect(), clientX, clientY)
   }
 
   // ctrl/cmd+wheel zooms about the cursor (plain scroll stays page scroll —
   // matches the standalone DAG's convention so an embedded panel never hijacks
-  // the page). Natural scale = layout.width / v.w; clamp to [MIN,MAX]×.
+  // the page). Clamp to [MIN,MAX]× lives in core/dag-canvas.ts.
   const onWheel = (e: WheelEvent): void => {
     if (!props.interactive) return
     if (!e.ctrlKey && !e.metaKey) return
     e.preventDefault()
-    const v = view()
     const focus = clientToView(e.clientX, e.clientY)
-    const factor = Math.exp(e.deltaY * 0.0022) // >0 deltaY (scroll down) zooms out
-    let nw = v.w * factor
-    let nh = v.h * factor
-    // Clamp by scale relative to the natural width.
-    const natural = props.layout.width
-    const scale = natural / nw
-    if (scale < ZOOM_MIN) {
-      nw = natural / ZOOM_MIN
-      nh = (nw / v.w) * v.h
-    } else if (scale > ZOOM_MAX) {
-      nw = natural / ZOOM_MAX
-      nh = (nw / v.w) * v.h
-    }
-    // Keep the focus point fixed: solve new x/y so focus maps to same fraction.
-    const fx = v.w > 0 ? (focus.x - v.x) / v.w : 0
-    const fy = v.h > 0 ? (focus.y - v.y) / v.h : 0
-    setView({ x: focus.x - fx * nw, y: focus.y - fy * nh, w: nw, h: nh })
+    setView(wheelZoomView(view(), focus, e.deltaY, props.layout.width))
   }
 
   // Empty-canvas drag pans; a drag that begins on a node never pans (the node
@@ -203,16 +192,8 @@ function ScopeDagSvg(props: {
   }
   const onSvgPointerMove = (e: PointerEvent): void => {
     if (!panning || !panLast) return
-    const v = view()
-    const r = svgEl?.getBoundingClientRect()
-    const sx = r && r.width > 0 ? v.w / r.width : 1
-    const sy = r && r.height > 0 ? v.h / r.height : 1
-    setView({
-      x: v.x - (e.clientX - panLast.x) * sx,
-      y: v.y - (e.clientY - panLast.y) * sy,
-      w: v.w,
-      h: v.h,
-    })
+    const r = svgEl?.getBoundingClientRect() ?? { width: 0, height: 0 }
+    setView(panView(view(), r, e.clientX - panLast.x, e.clientY - panLast.y))
     panLast = { x: e.clientX, y: e.clientY }
   }
   const onSvgPointerUp = (e: PointerEvent): void => {
@@ -226,19 +207,10 @@ function ScopeDagSvg(props: {
     }
   }
   const fit = (): void => {
-    setView({ x: 0, y: 0, w: props.layout.width, h: props.layout.height })
+    setView(fitView({ width: props.layout.width, height: props.layout.height }))
   }
   const zoomBy = (factor: number): void => {
-    const v = view()
-    const cx = v.x + v.w / 2
-    const cy = v.y + v.h / 2
-    let nw = v.w * factor
-    const natural = props.layout.width
-    const scale = natural / nw
-    if (scale < ZOOM_MIN) nw = natural / ZOOM_MIN
-    else if (scale > ZOOM_MAX) nw = natural / ZOOM_MAX
-    const nh = (nw / v.w) * v.h
-    setView({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh })
+    setView(zoomView(view(), factor, props.layout.width))
   }
 
   // ── Feature 2: physics node-drag (fling) — only when props.physics set ────
@@ -571,13 +543,13 @@ function ScopeDagSvg(props: {
     </svg>
     <Show when={props.interactive}>
       <div class="dossier-dag-zoom" role="group" aria-label="zoom">
-        <button type="button" title="zoom out" onClick={() => zoomBy(1.25)}>
+        <button type="button" title="zoom out" onClick={() => zoomBy(ZOOM_STEP)}>
           −
         </button>
         <button type="button" title="fit to view" onClick={fit}>
           fit
         </button>
-        <button type="button" title="zoom in" onClick={() => zoomBy(1 / 1.25)}>
+        <button type="button" title="zoom in" onClick={() => zoomBy(1 / ZOOM_STEP)}>
           +
         </button>
       </div>
@@ -1728,7 +1700,7 @@ export function DossierView(props: {
                       <span class="dossier-ctx-parent-hint">open parent</span>
                     </button>
                     <div class="dossier-ctx-panel">
-                      <ScopeDagSvg
+                      <DagCanvas
                         layout={ctxLayout()!}
                         store={props.store}
                         svgClass="dossier-ctx-dag"
@@ -1821,7 +1793,7 @@ export function DossierView(props: {
                     {(lay) => (
                       <>
                         <div class="dossier-dag-panel">
-                          <ScopeDagSvg
+                          <DagCanvas
                             layout={lay()}
                             store={props.store}
                             svgClass="dossier-dag"
@@ -2098,7 +2070,7 @@ export function DossierView(props: {
                       >
                         {(lay) => (
                           <div class="dossier-dag-panel dossier-spawned-dag-panel">
-                            <ScopeDagSvg
+                            <DagCanvas
                               layout={lay()}
                               store={props.store}
                               nodeOf={spawnedNodeOf}
@@ -2109,6 +2081,7 @@ export function DossierView(props: {
                               depState={depState}
                               subCount={subCount}
                               onOpen={go}
+                              interactive
                             />
                           </div>
                         )}
