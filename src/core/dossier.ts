@@ -146,7 +146,9 @@ export function codeOf(title: string): string {
 export const shortId = (id: string): string => id.slice(0, 8)
 
 /** Wrap a label into at most 3 lines of ~`max` chars; the 3rd line carries
- *  the (truncated) remainder. (Transplanted from the prototype.) */
+ *  the (truncated) remainder. (Transplanted from the prototype.)
+ *  Exported so the live physics layout (scope-force.ts) sizes its nodes
+ *  identically to layoutScopeDag. */
 export function wrapLabel(text: string, max: number): string[] {
   const words = text.split(/\s+/)
   const lines: string[] = []
@@ -306,10 +308,12 @@ const SCOPE_MY = 18
  * with at the top, dependents below their prerequisites, the completed
  * frontier at the bottom — reading down is reading forward in time.
  * depends_on is stored dependent→prerequisite, so the RANKER gets the
- * reversed pair; the rendered points are flipped back afterwards so the
- * arrowhead still lands on the prerequisite and the edge keeps reading
- * "fromId depends on toId" exactly as the legend says. `blocks` already
- * points blocker→blocked (execution order) and ranks as stored.
+ * reversed pair — and the RENDERED route keeps that direction (TE-20):
+ * the path runs prerequisite→dependent, the arrowhead lands on the
+ * DEPENDENT, and the edge reads "needed by", traveling WITH the top-down
+ * flow toward the next work. Stored semantics are untouched (fromId/toId
+ * stay the depends_on pair as trak stores it). `blocks` already points
+ * blocker→blocked (execution order) and ranks/renders as stored.
  *
  * TE-16: one dagre graph PER connected component, then components and
  * loose members float via the skyline packer (layout.ts) inside a tall
@@ -419,9 +423,10 @@ export function layoutScopeDag(
         fromId: ed.e.fromId,
         toId: ed.e.toId,
         kind: ed.e.kind,
-        // Flipped rank edges flip their route back: the path (and so the
-        // marker-end arrowhead) still runs fromId → toId.
-        points: ed.flip ? [...pts].reverse() : pts,
+        // TE-20: flipped (depends_on) routes RENDER as ranked — the path
+        // runs prerequisite → dependent, so the marker-end arrowhead
+        // points at the next work ("needed by"), with the flow.
+        points: pts,
         labelX: ed.x ?? null,
         labelY: ed.y ?? null,
         elided: ed.e.elided === true ? true : undefined,

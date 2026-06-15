@@ -168,6 +168,9 @@ describe('layoutSubtreeDag', () => {
     expect(e.points.length).toBeGreaterThanOrEqual(2)
     const nodes = new Map(lay.nodes.map((n) => [n.id, n]))
     expect(center(nodes.get('b2x')!).y).toBeLessThan(center(nodes.get('b2y')!).y)
+    // TE-20: the ROUTE runs prerequisite (b2x) → dependent (b2y) — downward,
+    // marker-end on the next work. Stored fromId/toId unchanged above.
+    expect(e.points[0]!.y).toBeLessThan(e.points[e.points.length - 1]!.y)
     // Deep edges carry no label (clutter control); top-level direct ones do.
     expect(e.labelX).toBe(null)
     const rel = lay.edges.find((x) => x.kind === 'relates_to')!
@@ -182,6 +185,15 @@ describe('layoutSubtreeDag', () => {
     expect(x.points.length).toBeGreaterThanOrEqual(2)
     // Exactly one rendering per scoped edge: the cross edge is not ALSO routed.
     expect(lay.edges.filter((e) => e.fromId === 'b1' && e.toId === 'a')).toHaveLength(1)
+    // TE-20: the overlay ROUTE runs prerequisite (a) → dependent (b1), so
+    // the marker-end arrowhead points at the next work.
+    const nodes = new Map(lay.nodes.map((n) => [n.id, n]))
+    const d2 = (p: { x: number; y: number }, n: ScopeDagNode): number =>
+      (p.x - center(n).x) ** 2 + (p.y - center(n).y) ** 2
+    const first = x.points[0]!
+    const last = x.points[x.points.length - 1]!
+    expect(d2(first, nodes.get('a')!)).toBeLessThan(d2(first, nodes.get('b1')!))
+    expect(d2(last, nodes.get('b1')!)).toBeLessThan(d2(last, nodes.get('a')!))
   })
 
   test('mid-tree scope: All on b shows the grandchildren b2x/b2y', () => {

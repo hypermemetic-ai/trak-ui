@@ -7,7 +7,9 @@
 
 import { createSignal, type Accessor } from 'solid-js'
 
-export type DagDepth = 'direct' | 'all'
+// 'physics' lays out the SAME direct-children cohort 'direct' uses, but with a
+// LIVE force simulation (scope-force.ts) instead of dagre.
+export type DagDepth = 'direct' | 'all' | 'physics'
 
 export const DAG_DEPTH_KEY = 'trak.dossier.dag-depth'
 
@@ -17,11 +19,12 @@ export interface StorageLike {
   setItem(key: string, value: string): void
 }
 
-/** Read the stored choice; anything but the literal 'all' (including a
- *  missing key, junk, or a throwing storage) is the Direct default. */
+/** Read the stored choice; the literal 'all'/'physics' map through, anything
+ *  else (missing key, junk, throwing storage) is the Direct default. */
 export function readStoredDepth(storage: StorageLike | null): DagDepth {
   try {
-    return storage?.getItem(DAG_DEPTH_KEY) === 'all' ? 'all' : 'direct'
+    const v = storage?.getItem(DAG_DEPTH_KEY)
+    return v === 'all' || v === 'physics' ? v : 'direct'
   } catch {
     return 'direct'
   }

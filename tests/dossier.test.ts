@@ -337,7 +337,7 @@ describe('layoutScopeDag', () => {
     expect(lay.edges.length).toBe(2)
   })
 
-  test('depends_on ranks the dependency above its dependent (TE-9)', () => {
+  test('depends_on ranks the dependency above its dependent (TE-9); the route points at the dependent (TE-20)', () => {
     const lay = layoutScopeDag(
       [kids[0]!, kids[1]!],
       [{ fromId: 'b', toId: 'a', kind: 'depends_on' }],
@@ -347,12 +347,14 @@ describe('layoutScopeDag', () => {
     // Execution order: a (the prerequisite — the work you start with) sits
     // ABOVE b (its dependent); reading down is reading forward in time.
     expect(a.y).toBeLessThan(b.y)
-    // The arrowhead stays semantic: the route still runs b → a (the path
-    // travels UP to the prerequisite, marker-end on the dependency).
+    // TE-20: stored semantics unchanged (fromId/toId stay the depends_on
+    // pair as trak stores it) — but the ROUTE runs prerequisite →
+    // dependent, so the marker-end arrowhead lands on the DEPENDENT
+    // ("a needed-by b"), traveling down the page toward the next work.
     const e = lay.edges.find((x) => x.kind === 'depends_on')!
     expect(e.fromId).toBe('b')
     expect(e.toId).toBe('a')
-    expect(e.points[0]!.y).toBeGreaterThan(e.points[e.points.length - 1]!.y)
+    expect(e.points[0]!.y).toBeLessThan(e.points[e.points.length - 1]!.y)
   })
 
   test('a 3-chain reads top-to-bottom in execution order (TE-9)', () => {

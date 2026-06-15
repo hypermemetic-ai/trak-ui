@@ -1665,6 +1665,42 @@ body {
 }
 .dossier-dag-panel svg,
 .dossier-ctx-panel svg { display: block; margin: 0 auto; }
+/* Interactive (zoom/pan) instance: the viewBox drives all zoom/pan, so the
+   SVG fills the panel and the panel itself does NOT scroll — the two would
+   otherwise fight. */
+.dossier-dag-panel { /* positioning context for the zoom control */ }
+.dossier-dag-panel svg.interactive {
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  margin: 0;
+  touch-action: none;
+  user-select: none;
+}
+.dossier-dag-panel:has(svg.interactive) { overflow: hidden; }
+/* −/fit/+ control, top-right of the panel */
+.dossier-dag-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  z-index: 2;
+}
+.dossier-dag-zoom button {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  color: #c9d1d9;
+  background: rgba(17, 20, 27, 0.85);
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dossier-dag-zoom button:hover { background: #1f2430; border-color: #3a4252; }
+.dossier-dag-zoom button[title='fit to view'] { width: auto; padding: 0 8px; }
 .dossier-gnode { cursor: pointer; }
 .dossier-gnode .dossier-node-rect { transition: filter 0.1s; }
 /* Hover affordance hits the node BODY only — the TE-10 you-are-here ring

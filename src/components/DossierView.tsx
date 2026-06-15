@@ -54,6 +54,7 @@ import {
 import { layoutSubtreeDag } from '@core/subtree-dag'
 import { dagDepth, setDagDepth } from '@core/dag-depth'
 import { createSpawnedStore } from '@core/spawned-store'
+import { createScopeForceSim } from '@core/scope-force'
 import { pendingSectionJump, clearSectionJump } from '@core/section-jump'
 import type { RootSummary } from '@core/roots'
 import type { TrakEvent } from '../lib/trak/refs/types'
@@ -63,12 +64,15 @@ import { RawFacetDrawer } from './RawFacetDrawer'
 
 /** Edge-kind rendering table (the prototype's KIND map). Marker values are
  *  SUFFIXES — each ScopeDagSvg instance prefixes them with its own marker
- *  namespace so two DAGs on one page never collide on SVG defs ids. */
+ *  namespace so two DAGs on one page never collide on SVG defs ids.
+ *  TE-20: depends_on edges RENDER prerequisite→dependent (arrowhead on the
+ *  next work, traveling with the top-down flow), so the label reads
+ *  'needed by' — stored semantics (fromId depends_on toId) unchanged. */
 const EDGE_KIND: Record<
   string,
   { stroke: string; dash: string; label: string; marker: string | null }
 > = {
-  depends_on: { stroke: '#8a93a6', dash: '', label: 'depends on', marker: 'dep' },
+  depends_on: { stroke: '#8a93a6', dash: '', label: 'needed by', marker: 'dep' },
   blocks: { stroke: '#e08585', dash: '', label: 'blocks', marker: 'blk' },
   relates_to: { stroke: '#5b6475', dash: '5,4', label: 'relates', marker: null },
   duplicates: { stroke: '#c39ad6', dash: '2,4', label: 'duplicates', marker: 'dup' },
@@ -102,12 +106,178 @@ function ScopeDagSvg(props: {
   depState: (n: DagNode) => 'ready' | 'blocked' | null
   subCount: (id: string) => number
   onOpen: (id: string) => void
+  /** Enable wheel-zoom / empty-canvas-pan + a corner −/fit/+ control.
+   *  Off (the ctx mini-dag) keeps the original static viewBox. */
+  interactive?: boolean
+  /** Live physics handle: when present, pointerdown on a node grabs it for a
+   *  fling instead of panning. Coords passed are viewBox units. */
+  physics?: {
+    grab: (id: string, world: { x: number; y: number }) => void
+    drag: (world: { x: number; y: number }) => void
+    release: () => void
+  }
 }) {
   const [hoverId, setHoverId] = createSignal<string | null>(null)
   // Node resolver: the SPAWNED DAG's facets may live outside the WorkloadStore
   // (gathered across the forest), so callers can inject their own lookup.
   const resolve = (id: string): DagNode | undefined =>
     (props.nodeOf ?? ((i: string) => props.store.node(i)))(id)
+  // ── Feature 1: zoom/pan viewBox (interactive instances only) ──────────────
+  const ZOOM_MIN = 0.2
+  const ZOOM_MAX = 5
+  // The natural box (CSS on-screen size stays layout.width/height; the viewBox
+  // alone zooms/pans the content). Initialized to the full layout.
+  const [view, setView] = createSignal<{ x: number; y: number; w: number; h: number }>({
+    x: 0,
+    y: 0,
+    w: props.layout.width,
+    h: props.layout.height,
+  })
+  let svgEl: SVGSVGElement | undefined
+  let lastLayoutKey = ''
+  // Re-fit whenever the layout's natural size changes (depth toggle, data) —
+  // but NOT every physics frame (width/height barely drifts), so a user's
+  // zoom/pan survives the live loop. Keyed on rounded natural dims.
+  createEffect(() => {
+    const key = `${Math.round(props.layout.width)}x${Math.round(props.layout.height)}`
+    if (key === lastLayoutKey) return
+    lastLayoutKey = key
+    setView({ x: 0, y: 0, w: props.layout.width, h: props.layout.height })
+  })
+
+  /** Map a client (screen) point to current viewBox coordinates. */
+  const clientToView = (clientX: number, clientY: number): { x: number; y: number } => {
+    const v = view()
+    if (!svgEl) return { x: v.x, y: v.y }
+    const r = svgEl.getBoundingClientRect()
+    const fx = r.width > 0 ? (clientX - r.left) / r.width : 0
+    const fy = r.height > 0 ? (clientY - r.top) / r.height : 0
+    return { x: v.x + fx * v.w, y: v.y + fy * v.h }
+  }
+
+  // ctrl/cmd+wheel zooms about the cursor (plain scroll stays page scroll —
+  // matches the standalone DAG's convention so an embedded panel never hijacks
+  // the page). Natural scale = layout.width / v.w; clamp to [MIN,MAX]×.
+  const onWheel = (e: WheelEvent): void => {
+    if (!props.interactive) return
+    if (!e.ctrlKey && !e.metaKey) return
+    e.preventDefault()
+    const v = view()
+    const focus = clientToView(e.clientX, e.clientY)
+    const factor = Math.exp(e.deltaY * 0.0022) // >0 deltaY (scroll down) zooms out
+    let nw = v.w * factor
+    let nh = v.h * factor
+    // Clamp by scale relative to the natural width.
+    const natural = props.layout.width
+    const scale = natural / nw
+    if (scale < ZOOM_MIN) {
+      nw = natural / ZOOM_MIN
+      nh = (nw / v.w) * v.h
+    } else if (scale > ZOOM_MAX) {
+      nw = natural / ZOOM_MAX
+      nh = (nw / v.w) * v.h
+    }
+    // Keep the focus point fixed: solve new x/y so focus maps to same fraction.
+    const fx = v.w > 0 ? (focus.x - v.x) / v.w : 0
+    const fy = v.h > 0 ? (focus.y - v.y) / v.h : 0
+    setView({ x: focus.x - fx * nw, y: focus.y - fy * nh, w: nw, h: nh })
+  }
+
+  // Empty-canvas drag pans; a drag that begins on a node never pans (the node
+  // handler stops propagation / drives physics). Pointer events on the bare
+  // <svg> background only.
+  let panning = false
+  let panLast: { x: number; y: number } | null = null
+  const onSvgPointerDown = (e: PointerEvent): void => {
+    if (!props.interactive) return
+    // Only when the gesture starts on empty canvas (the <svg> itself / a hull
+    // rect background), never a node/edge group.
+    const t = e.target as Element
+    if (t.closest('[data-dag-node],[data-ctx-node],.dossier-gnode,.dossier-hull-head')) return
+    panning = true
+    panLast = { x: e.clientX, y: e.clientY }
+    svgEl?.setPointerCapture(e.pointerId)
+  }
+  const onSvgPointerMove = (e: PointerEvent): void => {
+    if (!panning || !panLast) return
+    const v = view()
+    const r = svgEl?.getBoundingClientRect()
+    const sx = r && r.width > 0 ? v.w / r.width : 1
+    const sy = r && r.height > 0 ? v.h / r.height : 1
+    setView({
+      x: v.x - (e.clientX - panLast.x) * sx,
+      y: v.y - (e.clientY - panLast.y) * sy,
+      w: v.w,
+      h: v.h,
+    })
+    panLast = { x: e.clientX, y: e.clientY }
+  }
+  const onSvgPointerUp = (e: PointerEvent): void => {
+    if (!panning) return
+    panning = false
+    panLast = null
+    try {
+      svgEl?.releasePointerCapture(e.pointerId)
+    } catch {
+      /* capture may already be gone */
+    }
+  }
+  const fit = (): void => {
+    setView({ x: 0, y: 0, w: props.layout.width, h: props.layout.height })
+  }
+  const zoomBy = (factor: number): void => {
+    const v = view()
+    const cx = v.x + v.w / 2
+    const cy = v.y + v.h / 2
+    let nw = v.w * factor
+    const natural = props.layout.width
+    const scale = natural / nw
+    if (scale < ZOOM_MIN) nw = natural / ZOOM_MIN
+    else if (scale > ZOOM_MAX) nw = natural / ZOOM_MAX
+    const nh = (nw / v.w) * v.h
+    setView({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh })
+  }
+
+  // ── Feature 2: physics node-drag (fling) — only when props.physics set ────
+  let dragId: string | null = null
+  let dragMoved = false
+  let dragStart: { x: number; y: number } | null = null
+  // True for one tick after a real drag so the synthetic click that follows
+  // pointerup doesn't open the node's dossier.
+  const [suppressClick, setSuppressClick] = createSignal(false)
+  const onNodePointerDown = (id: string, e: PointerEvent): void => {
+    if (!props.physics) return
+    e.stopPropagation() // never pan when grabbing a node
+    e.preventDefault()
+    dragId = id
+    dragMoved = false
+    dragStart = { x: e.clientX, y: e.clientY }
+    props.physics.grab(id, clientToView(e.clientX, e.clientY))
+    svgEl?.setPointerCapture(e.pointerId)
+  }
+  const onNodePointerMove = (e: PointerEvent): void => {
+    if (dragId == null || !props.physics) return
+    if (dragStart && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 4) {
+      dragMoved = true
+    }
+    props.physics.drag(clientToView(e.clientX, e.clientY))
+  }
+  const onNodePointerUp = (e: PointerEvent): void => {
+    if (dragId == null || !props.physics) return
+    dragId = null
+    dragStart = null
+    props.physics.release()
+    if (dragMoved) {
+      setSuppressClick(true)
+      // Clear after the synthetic click (fired right after pointerup) drains.
+      setTimeout(() => setSuppressClick(false), 0)
+    }
+    try {
+      svgEl?.releasePointerCapture(e.pointerId)
+    } catch {
+      /* already released */
+    }
+  }
   // Navigating away swaps the layout — drop any stale hover trace with it.
   createEffect(() => {
     props.layout
@@ -137,12 +307,43 @@ function ScopeDagSvg(props: {
 
   const isHere = (id: string): boolean => props.hereId != null && props.hereId === id
 
+  // Native wheel listener (JSX onWheel is passive — can't preventDefault).
+  const attachWheel = (el: SVGSVGElement): void => {
+    svgEl = el
+    if (props.interactive) el.addEventListener('wheel', onWheel, { passive: false })
+  }
+  onCleanup(() => {
+    if (svgEl && props.interactive) svgEl.removeEventListener('wheel', onWheel)
+  })
+
   return (
+    <>
     <svg
-      class={`${props.svgClass} ${hoverId() ? 'hovering' : ''}`}
+      ref={attachWheel}
+      class={`${props.svgClass} ${hoverId() ? 'hovering' : ''} ${
+        props.interactive ? 'interactive' : ''
+      }`}
       width={props.layout.width}
       height={props.layout.height}
-      viewBox={`0 0 ${props.layout.width} ${props.layout.height}`}
+      viewBox={`${view().x} ${view().y} ${view().w} ${view().h}`}
+      style={
+        props.interactive
+          ? { cursor: panning ? 'grabbing' : 'grab', 'touch-action': 'none' }
+          : undefined
+      }
+      onPointerDown={onSvgPointerDown}
+      onPointerMove={(e) => {
+        onSvgPointerMove(e)
+        onNodePointerMove(e)
+      }}
+      onPointerUp={(e) => {
+        onSvgPointerUp(e)
+        onNodePointerUp(e)
+      }}
+      onPointerCancel={(e) => {
+        onSvgPointerUp(e)
+        onNodePointerUp(e)
+      }}
     >
       <defs>
         <For each={Object.keys(MARKER_FILL)}>
@@ -266,9 +467,14 @@ function ScopeDagSvg(props: {
                 hotNodes().has(nd.id) ? 'hl' : ''
               } ${isHere(nd.id) ? 'dossier-you-are-here' : ''}`}
               {...{ [props.nodeAttr]: nd.id }}
+              style={props.physics ? { cursor: 'grab' } : undefined}
               onMouseEnter={() => setHoverId(nd.id)}
               onMouseLeave={() => setHoverId(null)}
+              onPointerDown={(e) => onNodePointerDown(nd.id, e)}
               onClick={() => {
+                // A fling drag swallows the click; a real (non-dragging) click
+                // still opens the node's dossier.
+                if (suppressClick()) return
                 if (!isHere(nd.id)) props.onOpen(nd.id)
               }}
             >
@@ -360,6 +566,20 @@ function ScopeDagSvg(props: {
         }}
       </For>
     </svg>
+    <Show when={props.interactive}>
+      <div class="dossier-dag-zoom" role="group" aria-label="zoom">
+        <button type="button" title="zoom out" onClick={() => zoomBy(1.25)}>
+          −
+        </button>
+        <button type="button" title="fit to view" onClick={fit}>
+          fit
+        </button>
+        <button type="button" title="zoom in" onClick={() => zoomBy(1 / 1.25)}>
+          +
+        </button>
+      </div>
+    </Show>
+    </>
   )
 }
 
@@ -555,8 +775,72 @@ export function DossierView(props: {
       filterMode() === 'hide' ? passes : undefined,
     )
   })
+  // ── "physics ✨": the SAME direct-children cohort as `dagLayout`, but laid
+  // out by a LIVE force sim (scope-force.ts) instead of dagre. A rAF loop
+  // steps the sim and republishes a ScopeDagLayout each frame so ScopeDagSvg
+  // renders it unchanged; the loop idles when settled and reheats on a graph
+  // change or a node fling. ──────────────────────────────────────────────
+  const scopeSim = createScopeForceSim()
+  const [physicsLayout, setPhysicsLayout] = createSignal<ScopeDagLayout | null>(null)
+  let rafId: number | null = null
+  const stopRaf = (): void => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId)
+      rafId = null
+    }
+  }
+  // (Re)seed the sim whenever physics is active and the cohort/edges change.
+  // The cohort signature keys the reseed; survivors keep their position.
+  const physicsCohort = createMemo(() => {
+    if (dagDepth() !== 'physics') return null
+    const f = hideFiltered(kids())
+    return { kids: f.kids, edges: f.edges }
+  })
+  createEffect(() => {
+    const c = physicsCohort()
+    if (!c || c.kids.length === 0) {
+      stopRaf()
+      setPhysicsLayout(null)
+      return
+    }
+    scopeSim.seed(c.kids, c.edges) // reheats (alpha=1)
+    // Publish an immediate frame so the panel isn't empty for a tick.
+    scopeSim.step()
+    setPhysicsLayout(scopeSim.layout())
+    if (typeof requestAnimationFrame !== 'function') return
+    const loop = (): void => {
+      scopeSim.step()
+      setPhysicsLayout(scopeSim.layout())
+      rafId = scopeSim.settled() ? null : requestAnimationFrame(loop)
+    }
+    stopRaf()
+    rafId = requestAnimationFrame(loop)
+  })
+  // Drag handle handed to ScopeDagSvg: grab/drag/release reheat the sim and
+  // restart the loop if it had settled.
+  const physicsHandle = {
+    grab: (id: string, world: { x: number; y: number }): void => {
+      scopeSim.grab(id, world)
+      if (rafId === null && typeof requestAnimationFrame === 'function') {
+        const loop = (): void => {
+          scopeSim.step()
+          setPhysicsLayout(scopeSim.layout())
+          rafId = scopeSim.settled() ? null : requestAnimationFrame(loop)
+        }
+        rafId = requestAnimationFrame(loop)
+      }
+    },
+    drag: (world: { x: number; y: number }): void => scopeSim.drag(world),
+    release: (): void => scopeSim.release(),
+  }
+  onCleanup(stopRaf)
+
   const activeDagLayout = createMemo(() =>
-    dagDepth() === 'all' ? deepLayout() : dagLayout(),
+    dagDepth() === 'all'
+      ? deepLayout()
+      : dagDepth() === 'physics'
+        ? physicsLayout()
+        : dagLayout(),
   )
   /** All needs the WHOLE subtree. Roots load as whole-subtree greps, so a
    *  facet present in the union map already has its deep tree; the only gap
@@ -1375,7 +1659,9 @@ export function DossierView(props: {
                     <span class="hint">
                       {dagDepth() === 'all'
                         ? 'the full subtree, to the leaves — hulls trace containment'
-                        : 'direct children & their interdependencies'}
+                        : dagDepth() === 'physics'
+                          ? 'direct children, live force sim — drag a node to fling it'
+                          : 'direct children & their interdependencies'}
                     </span>
                     {/* TE-17: the cohort's links are fetching — the layout
                         re-ranks reactively the moment they land. */}
@@ -1408,6 +1694,16 @@ export function DossierView(props: {
                       >
                         All
                       </button>
+                      <button
+                        type="button"
+                        data-depth="physics"
+                        class={dagDepth() === 'physics' ? 'on' : ''}
+                        aria-pressed={dagDepth() === 'physics'}
+                        title="direct children, laid out by a live force simulation — drag to fling"
+                        onClick={() => setDagDepth('physics')}
+                      >
+                        physics ✨
+                      </button>
                     </div>
                   </div>
                   <Show
@@ -1437,14 +1733,16 @@ export function DossierView(props: {
                             depState={depState}
                             subCount={subCount}
                             onOpen={go}
+                            interactive
+                            physics={dagDepth() === 'physics' ? physicsHandle : undefined}
                           />
                         </div>
                         <div class="dossier-dag-legend">
-                          <span>
+                          <span title="depends_on edges render with the arrow on the dependent — pointing at the next work">
                             <svg width="26" height="8">
                               <line x1="0" y1="4" x2="26" y2="4" stroke="#8a93a6" stroke-width="1.6" />
                             </svg>{' '}
-                            depends_on
+                            needed by
                           </span>
                           <span>
                             <svg width="26" height="8">

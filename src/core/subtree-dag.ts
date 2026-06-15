@@ -344,9 +344,9 @@ export function layoutSubtreeDag(
           fromId: ed.e.fromId,
           toId: ed.e.toId,
           kind: ed.e.kind,
-          // Flipped rank edges flip their route back (arrowhead lands on
-          // the prerequisite, the edge reads "fromId depends on toId").
-          points: ed.flip ? [...pts].reverse() : pts,
+          // TE-20: flipped (depends_on) routes RENDER as ranked — the
+          // arrowhead lands on the DEPENDENT ("needed by", with the flow).
+          points: pts,
           // Labels render at depth 0 only — deep cohorts stay clean.
           labelX: ed.labeled ? (ed.x ?? null) : null,
           labelY: ed.labeled ? (ed.y ?? null) : null,
@@ -443,6 +443,8 @@ export function layoutSubtreeDag(
   if (!top) return null
 
   // Cross-cohort edges: overlay curves between the real endpoints' rects.
+  // TE-20: depends_on overlays route prerequisite → dependent like the
+  // dagre-ranked edges — the arrowhead points at the next work.
   for (const e of scoped) {
     if (routed.has(e)) continue
     const a = top.rects.get(e.fromId)
@@ -453,7 +455,7 @@ export function layoutSubtreeDag(
       fromId: e.fromId,
       toId: e.toId,
       kind: e.kind,
-      points: crossRoute(a, b),
+      points: e.kind === 'depends_on' ? crossRoute(b, a) : crossRoute(a, b),
       labelX: null,
       labelY: null,
       cross: true,
