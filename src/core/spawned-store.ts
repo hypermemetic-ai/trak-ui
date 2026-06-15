@@ -24,6 +24,7 @@ import {
   spawnedTags,
   toDagNodes,
   interEdges,
+  visibleSpawned,
   type SpawnedItem,
   type SpawnedGroup,
   type AxisGroup,
@@ -82,6 +83,11 @@ export interface SpawnedStoreOptions {
   /** Resolve a home (parent) id to a display title — the WorkloadStore's
    *  node() when the home is loaded; absent homes render by short id. */
   titleOf?: (id: string) => string | undefined
+  /** The global hide-archived toggle (WorkloadStore.showArchived). When false
+   *  (default), archived facets are excluded from the spawned set so the panel
+   *  honors the same toggle the trees/DAG do. Read reactively so flipping the
+   *  toggle re-filters the list, the groups, and the DAG node-set live. */
+  showArchived?: Accessor<boolean>
 }
 
 export function createSpawnedStore(
@@ -91,11 +97,23 @@ export function createSpawnedStore(
 ): SpawnedStore {
   const [loading, setLoading] = createSignal(false)
   const [loadError, setLoadError] = createSignal<string | null>(null)
-  const [items, setItems] = createSignal<SpawnedItem[]>([])
-  const [nodes, setNodes] = createSignal<DagNode[]>([])
+  // Raw gather (all statuses incl. archived) backs the edge fetch; the public
+  // items()/nodes() apply the hide-archived filter on top.
+  const [rawItems, setRawItems] = createSignal<SpawnedItem[]>([])
+  const [rawNodes, setRawNodes] = createSignal<DagNode[]>([])
   const [edges, setEdges] = createSignal<DagEdge[]>([])
   const [edgesLoading, setEdgesLoading] = createSignal(false)
   const [conversationId, setConversationId] = createSignal<string | null>(null)
+
+  const showArchived = opts.showArchived ?? ((): boolean => false)
+  // Public, hide-archived-filtered views over the raw gather. The toggle flips
+  // showArchived() and these re-derive reactively.
+  const items = (): SpawnedItem[] => visibleSpawned(rawItems(), showArchived())
+  const visibleNodeIds = (): Set<string> => new Set(items().map((it) => it.id))
+  const nodes = (): DagNode[] => {
+    const keep = visibleNodeIds()
+    return rawNodes().filter((n) => keep.has(n.id))
+  }
 
   const groups = (): SpawnedGroup[] => groupByHome(items(), opts.titleOf)
   const axisGroups = (axis: GroupAxis, concept?: string): AxisGroup[] =>
@@ -152,8 +170,8 @@ export function createSpawnedStore(
       const spawnedFacets = facets.filter(
         (f) => f.id !== convId && spawnedBy([f], convId).length > 0,
       )
-      setItems(spawnedBy(facets, convId))
-      setNodes(toDagNodes(spawnedFacets))
+      setRawItems(spawnedBy(facets, convId))
+      setRawNodes(toDagNodes(spawnedFacets))
       // Fan the inter-edge gather out in the background — the list/DAG paints
       // immediately; edges fade in as the per-node links() calls return.
       void gatherEdges(convId, new Set(spawnedFacets.map((f) => f.id)))

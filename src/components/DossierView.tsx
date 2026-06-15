@@ -941,6 +941,10 @@ export function DossierView(props: {
   // home. Lazy per open facet; home titles resolve through the live store.
   const spawned = createSpawnedStore(props.conn, props.store.session, {
     titleOf: (id) => props.store.node(id)?.title,
+    // TE-28: honor the global hide-archived toggle in the SPAWNED panel too
+    // (the gather runs across all statuses, so archived facets would otherwise
+    // leak in even when the trees/DAG hide them).
+    showArchived: props.store.showArchived,
   })
   createEffect(() => {
     const id = docId()
@@ -1365,6 +1369,22 @@ export function DossierView(props: {
               status filter above and the lens — hide re-lays the DAG out
               smaller, with dashed elided edges through hidden nodes). */}
           <LensBar withMode />
+          {/* TE-28: hide-archived toggle — wired to the global showArchived
+              flag the trees / DAG / spawned panel all honor. Default hides
+              archived; clicking reveals them across the views. */}
+          <button
+            type="button"
+            class={`dossier-filter-chip dossier-archived-toggle ${props.store.showArchived() ? 'on' : ''}`}
+            aria-pressed={props.store.showArchived()}
+            title={
+              props.store.showArchived()
+                ? 'archived facets are shown — click to hide them across the views'
+                : 'archived facets are hidden — click to show them across the views'
+            }
+            onClick={() => props.store.setShowArchived(!props.store.showArchived())}
+          >
+            🗃 {props.store.showArchived() ? 'archived shown' : 'hide archived'}
+          </button>
         </div>
       </aside>
 

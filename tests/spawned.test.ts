@@ -15,6 +15,7 @@ import {
   spawnedTags,
   interEdges,
   toDagNodes,
+  visibleSpawned,
   type SpawnedItem,
 } from '../src/core/spawned'
 import type { DagEdge } from '../src/core/dag'
@@ -386,5 +387,45 @@ describe('toDagNodes', () => {
     const got = toDagNodes([facet('r', { conversation: CONV, parentId: null })])
     expect(got[0]!.parentId).toBeNull()
     expect(got[0]!.body).toBeNull()
+  })
+})
+
+const spawnedItem = (id: string, status: string): SpawnedItem => ({
+  id,
+  title: id,
+  status,
+  homeId: null,
+  tags: [],
+})
+
+describe('visibleSpawned (TE-28 hide-archived)', () => {
+  const set: SpawnedItem[] = [
+    spawnedItem('a', 'active'),
+    spawnedItem('b', 'archived'),
+    spawnedItem('c', 'done'),
+    spawnedItem('d', 'Archived'), // case-insensitive
+  ]
+
+  test('hides archived by default (showArchived=false)', () => {
+    expect(visibleSpawned(set, false).map((i) => i.id)).toEqual(['a', 'c'])
+  })
+
+  test('reveals archived when showArchived=true', () => {
+    expect(visibleSpawned(set, true).map((i) => i.id)).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  test('match is case-insensitive on status', () => {
+    expect(visibleSpawned([spawnedItem('x', 'ARCHIVED')], false)).toHaveLength(0)
+  })
+
+  test('preserves input order and is a fresh array', () => {
+    const out = visibleSpawned(set, true)
+    expect(out).not.toBe(set)
+    expect(out.map((i) => i.id)).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  test('empty in, empty out', () => {
+    expect(visibleSpawned([], false)).toEqual([])
+    expect(visibleSpawned([], true)).toEqual([])
   })
 })

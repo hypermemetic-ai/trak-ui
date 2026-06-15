@@ -73,6 +73,20 @@ export function spawnedBy(facets: readonly Facet[], conversationId: string): Spa
   return out
 }
 
+/** Drop archived items from a spawned set unless `showArchived`. The SPAWNED
+ *  gather runs across ALL statuses (so closed/done artifacts show), which also
+ *  pulls in archived facets; this honors the global hide-archived toggle the
+ *  trees/DAG already respect (core/dag.ts#renderableChildren). Pure + order-
+ *  preserving so it can sit in front of both the list and the DAG node-set. */
+export function visibleSpawned(
+  items: readonly SpawnedItem[],
+  showArchived: boolean,
+): SpawnedItem[] {
+  return showArchived
+    ? [...items]
+    : items.filter((it) => it.status.toLowerCase() !== 'archived')
+}
+
 /** Convert gathered facets to flat DagNodes (the shape the Execution-DAG
  *  renderer + ScopeDagSvg lookups want). These nodes back the SPAWNED DAG
  *  directly so the spawned facets render even when they are NOT in the
