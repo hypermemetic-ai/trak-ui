@@ -32,10 +32,11 @@ import {
 } from './core/session'
 import { createWorkloadStore } from './core/workload-store'
 import { createInboxStore } from './core/inbox-store'
+import { createWorkViewsStore } from './core/work-views-store'
 import type { UserInfo } from './core/types'
 import type { TrakEvent } from './lib/trak/refs/types'
 import { LoginForm } from './components/LoginForm'
-import { InboxView } from './components/InboxView'
+import { WorkViewsView } from './components/WorkViewsView'
 import { DossierView } from './components/DossierView'
 import { SearchPalette, recordRecentVisit } from './components/SearchPalette'
 
@@ -302,6 +303,18 @@ export function App() {
     return i
   })
 
+  // TE-23: the filterable work-views surface (Decisions / Active / Blocked /
+  // Pending) replaces the pending-count inbox. Hangs off the SAME connection +
+  // session store; the Pending lens reuses the inbox store's approve machinery.
+  const work = createMemo(() => {
+    const c = conn()
+    const w = c ? createWorkViewsStore(c, session) : null
+    if (typeof window !== 'undefined') {
+      ;(window as unknown as Record<string, unknown>).__trakWork = w
+    }
+    return w
+  })
+
   // ── Global search (TE-14): Cmd/Ctrl-K palette + the header control ──────
   const [searchOpen, setSearchOpen] = createSignal(false)
   onMount(() => {
@@ -381,20 +394,21 @@ export function App() {
             >
               Workload
             </button>
+            {/* TE-23: the work-views surface replaces the pending-count inbox.
+                The badge is the open-decisions count (Decisions is the default
+                lens — the open-questions queue), not the raw pending total. */}
             <button
               type="button"
               class={`app-nav-link ${store()!.view() === 'inbox' ? 'active' : ''}`}
               onClick={() => store()!.setView('inbox')}
             >
-              Inbox
-              <Show when={(inbox()?.pendingCount() ?? 0) > 0}>
-                <span class="app-nav-badge">{inbox()!.pendingCount()}</span>
+              Work
+              <Show when={(work()?.counts().decisions ?? 0) > 0}>
+                <span class="app-nav-badge">{work()!.counts().decisions}</span>
               </Show>
-              {/* Urgent suffix (TE-5): "486 · 3 urgent". A separate element
-                  so the plain count badge keeps its contract. */}
-              <Show when={(inbox()?.urgentCount() ?? 0) > 0}>
+              <Show when={(work()?.counts().needsYou ?? 0) > 0}>
                 <span class="app-nav-urgent-badge">
-                  · {inbox()!.urgentCount()} urgent
+                  · {work()!.counts().needsYou} needs you
                 </span>
               </Show>
             </button>
@@ -443,12 +457,17 @@ export function App() {
         <Switch>
           <Match when={store()!.view() === 'inbox'}>
             <main class="inbox-main">
-              <InboxView inbox={inbox()!} store={store()!} conn={conn()!} />
+              <WorkViewsView work={work()!} inbox={inbox()!} store={store()!} />
             </main>
           </Match>
           <Match when={store()!.view() === 'dossier'}>
             <main class="dossier-main-wrap">
-              <DossierView store={store()!} conn={conn()!} inbox={inbox() ?? undefined} />
+              <DossierView
+                store={store()!}
+                conn={conn()!}
+                inbox={inbox() ?? undefined}
+                work={work() ?? undefined}
+              />
             </main>
           </Match>
         </Switch>

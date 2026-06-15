@@ -15,6 +15,8 @@
 import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js'
 import type { WorkloadStore } from '@core/workload-store'
 import type { InboxStore } from '@core/inbox-store'
+import type { WorkViewsStore } from '@core/work-views-store'
+import { openSpikesInSubtree } from '@core/work-views'
 import type { TrakConnection } from '@core/connection'
 import {
   renderableChildren,
@@ -364,6 +366,9 @@ export function DossierView(props: {
   store: WorkloadStore
   conn: TrakConnection
   inbox?: InboxStore
+  /** TE-23: the tenant-wide work set — backs the "blocked on N decisions"
+   *  readiness badge (open/partial spikes in this node's subtree). */
+  work?: WorkViewsStore
 }) {
   let mainEl: HTMLElement | undefined
 
@@ -665,6 +670,16 @@ export function DossierView(props: {
       }
     }
     return layoutScopeDag(kids, edges)
+  })
+
+  // TE-23 readiness badge: count of open/partial spikes in THIS node's
+  // subtree (the open questions beneath it), drawn from the tenant-wide work
+  // set. Parallel to depends_on-blocked. Zero hides the badge.
+  const openDecisions = createMemo<number>(() => {
+    const id = docId()
+    const w = props.work
+    if (!id || !w) return 0
+    return openSpikesInSubtree(id, w.items())
   })
 
   // ── Header toggles (TE-5 affordances) + archive ──────────────────────────
@@ -1126,6 +1141,15 @@ export function DossierView(props: {
                   <span class="dossier-chip">
                     sub-issues <b>{kids().length}</b>
                   </span>
+                  {/* TE-23 readiness badge — open questions beneath this node. */}
+                  <Show when={openDecisions() > 0}>
+                    <span
+                      class="dossier-chip dossier-readiness"
+                      title="open/partial spikes in this subtree — decisions that must resolve before the work below is clear"
+                    >
+                      ⊘ blocked on {openDecisions()} decision{openDecisions() === 1 ? '' : 's'}
+                    </span>
+                  </Show>
                   <Show when={!isRootDoc()}>
                     {/* TE-5: urgent + machine-request toggles live in the
                         header chip row; same write paths as the panel. */}
