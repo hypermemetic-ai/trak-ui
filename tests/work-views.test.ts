@@ -21,6 +21,9 @@ import {
   openSpikesInSubtree,
   subtreeOf,
   itemsForLens,
+  hasArchivedAncestor,
+  archivedAncestorHiddenIds,
+  visibleInbox,
   type WorkItem,
 } from '../src/core/work-views'
 import type { DagEdge } from '../src/core/dag'
@@ -300,6 +303,99 @@ describe('subtreeOf', () => {
       byParent.set(it.parentId, arr)
     }
     expect(subtreeOf('a', byParent).map((i) => i.id).sort()).toEqual(['b', 'c'])
+  })
+})
+
+// ─── archived-ancestor hide (TE-30) ────────────────────────────────────────────
+
+describe('hasArchivedAncestor', () => {
+  const byId = (items: WorkItem[]) => {
+    const m = new Map<string, { parentId: string | null; status: string }>()
+    for (const it of items) m.set(it.id, { parentId: it.parentId, status: it.status })
+    return m
+  }
+
+  test('self-archived → true', () => {
+    const m = byId([item('a', { status: 'archived' })])
+    expect(hasArchivedAncestor('a', m)).toBe(true)
+  })
+
+  test('archived parent hides an active child', () => {
+    const m = byId([
+      item('parent', { status: 'archived' }),
+      item('child', { status: 'active', parentId: 'parent' }),
+    ])
+    expect(hasArchivedAncestor('child', m)).toBe(true)
+  })
+
+  test('archived GRANDPARENT hides an active grandchild', () => {
+    // grandparent(archived) -> parent(active) -> child(pending)
+    const m = byId([
+      item('gp', { status: 'archived' }),
+      item('p', { status: 'active', parentId: 'gp' }),
+      item('c', { status: 'pending', parentId: 'p' }),
+    ])
+    expect(hasArchivedAncestor('c', m)).toBe(true)
+    expect(hasArchivedAncestor('p', m)).toBe(true)
+  })
+
+  test('a fully clean chain → shown (false)', () => {
+    const m = byId([
+      item('root', { status: 'active' }),
+      item('mid', { status: 'pending', parentId: 'root' }),
+      item('leaf', { status: 'open', parentId: 'mid' }),
+    ])
+    expect(hasArchivedAncestor('leaf', m)).toBe(false)
+    expect(hasArchivedAncestor('mid', m)).toBe(false)
+    expect(hasArchivedAncestor('root', m)).toBe(false)
+  })
+
+  test('parent leaving the known set asserts nothing (false)', () => {
+    // child points at a parent we never gathered — don't fabricate a hide.
+    const m = byId([item('child', { status: 'active', parentId: 'ghost' })])
+    expect(hasArchivedAncestor('child', m)).toBe(false)
+  })
+
+  test('cycle-safe: a parent loop terminates without throwing', () => {
+    // a -> b -> a, none archived
+    const m = byId([
+      item('a', { status: 'active', parentId: 'b' }),
+      item('b', { status: 'active', parentId: 'a' }),
+    ])
+    expect(() => hasArchivedAncestor('a', m)).not.toThrow()
+    expect(hasArchivedAncestor('a', m)).toBe(false)
+  })
+
+  test('cycle-safe: an archived node in the loop is still detected', () => {
+    const m = byId([
+      item('a', { status: 'active', parentId: 'b' }),
+      item('b', { status: 'archived', parentId: 'a' }),
+    ])
+    expect(hasArchivedAncestor('a', m)).toBe(true)
+  })
+})
+
+describe('archivedAncestorHiddenIds / visibleInbox', () => {
+  // gp(archived) -> p(active) -> c(pending); plus a clean sibling tree.
+  const items = [
+    item('gp', { status: 'archived' }),
+    item('p', { status: 'active', parentId: 'gp' }),
+    item('c', { status: 'pending', parentId: 'p' }),
+    item('clean-root', { status: 'active' }),
+    item('clean-leaf', { status: 'open', parentId: 'clean-root' }),
+  ]
+
+  test('hidden set = the archived node and its whole subtree', () => {
+    expect([...archivedAncestorHiddenIds(items)].sort()).toEqual(['c', 'gp', 'p'])
+  })
+
+  test('visibleInbox drops the archived subtree, keeps the clean tree (order preserved)', () => {
+    expect(visibleInbox(items).map((i) => i.id)).toEqual(['clean-root', 'clean-leaf'])
+  })
+
+  test('no archived nodes → everything visible (no copy churn assertion)', () => {
+    const clean = [item('a', { status: 'active' }), item('b', { status: 'open', parentId: 'a' })]
+    expect(visibleInbox(clean).map((i) => i.id)).toEqual(['a', 'b'])
   })
 })
 

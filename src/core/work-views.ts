@@ -265,6 +265,59 @@ export function blockedItems(
   )
 }
 
+// ─── Archived-ancestor hide (TE-30) ─────────────────────────────────────────
+
+/** True when `status` is the archived shelf state (case-insensitive). */
+function isArchivedStatus(status: string): boolean {
+  return status.toLowerCase() === 'archived'
+}
+
+/** Does `id` itself, or any of its `parentId` ancestors, have status
+ *  "archived"? Walks the parent chain over `byId` (the tenant-wide set the
+ *  store already gathers). Stops at the root (missing parent) and is cycle-safe
+ *  (a node already on the walk path is never revisited).
+ *
+ *  This is BROADER than TE-28's self-archived hide: a facet whose own status is
+ *  active/pending/etc. is still hidden when an ANCESTOR is archived. */
+export function hasArchivedAncestor(
+  id: string,
+  byId: ReadonlyMap<string, { parentId: string | null; status: string }>,
+): boolean {
+  const seen = new Set<string>()
+  let cur: string | null = id
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const node = byId.get(cur)
+    if (!node) return false // chain leaves the known set — assert nothing
+    if (isArchivedStatus(node.status)) return true
+    cur = node.parentId
+  }
+  return false
+}
+
+/** The ids to HIDE from every inbox lens: a facet is hidden if it OR any
+ *  ancestor (walking `parentId` up to a root) is archived. Pure + cycle-safe;
+ *  builds the parentId/status index from the gathered set once. */
+export function archivedAncestorHiddenIds(items: readonly WorkItem[]): Set<string> {
+  const byId = new Map<string, { parentId: string | null; status: string }>()
+  for (const it of items) byId.set(it.id, { parentId: it.parentId, status: it.status })
+  const hidden = new Set<string>()
+  for (const it of items) {
+    if (hasArchivedAncestor(it.id, byId)) hidden.add(it.id)
+  }
+  return hidden
+}
+
+/** Drop every item with an archived ancestor (incl. self) from the work set.
+ *  Order-preserving — the inbox store applies this to the gathered set before
+ *  any lens predicate runs, so ALL lenses (Decisions/Active/Blocked/Pending/
+ *  Urgent) inherit the hide for free. */
+export function visibleInbox(items: readonly WorkItem[]): WorkItem[] {
+  const hidden = archivedAncestorHiddenIds(items)
+  if (hidden.size === 0) return [...items]
+  return items.filter((it) => !hidden.has(it.id))
+}
+
 // ─── Lens dispatch ──────────────────────────────────────────────────────────
 
 /** The rows for a lens. `decisions` honors the needs-you sub-filter; `blocked`

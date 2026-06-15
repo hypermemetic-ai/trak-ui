@@ -29,6 +29,7 @@ import {
   isPending,
   isUrgent,
   blockedItems,
+  visibleInbox,
   type WorkItem,
   type WorkLens,
 } from './work-views'
@@ -108,8 +109,15 @@ export function createWorkViewsStore(
   const [lens, setLens] = createSignal<WorkLens>(opts.initialLens ?? 'decisions')
   const [needsYouOnly, setNeedsYouOnly] = createSignal(false)
 
+  // The inbox set with archived-ancestor facets removed (TE-30). A facet whose
+  // own status isn't archived but whose ANCESTOR is archived is effectively
+  // archived clutter — drop it from EVERY lens (counts + rows) by filtering the
+  // gathered set ONCE here, before any lens predicate runs. The raw items()
+  // signal still backs the edge gather (isLive already excludes archived).
+  const visibleItems = createMemo<WorkItem[]>(() => visibleInbox(items()))
+
   const counts = createMemo<WorkViewsCounts>(() => {
-    const all = items()
+    const all = visibleItems()
     const e = edges()
     return {
       decisions: all.filter(isDecision).length,
@@ -122,7 +130,7 @@ export function createWorkViewsStore(
   })
 
   const rows = createMemo<WorkItem[]>(() =>
-    itemsForLens(lens(), items(), edges(), { needsYou: needsYouOnly() }),
+    itemsForLens(lens(), visibleItems(), edges(), { needsYou: needsYouOnly() }),
   )
 
   // Gather depends_on edges across the work set. The Blocked lens + the
