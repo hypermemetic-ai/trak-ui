@@ -3,7 +3,20 @@
 // Run with `bun test`.
 
 import { describe, expect, test } from 'bun:test'
-import { conversationOf, spawnedBy, groupByHome, interEdges, toDagNodes } from '../src/core/spawned'
+import {
+  conversationOf,
+  tagsOf,
+  spawnedBy,
+  groupByHome,
+  groupByProject,
+  groupByMilestone,
+  groupByConcept,
+  groupSpawned,
+  spawnedTags,
+  interEdges,
+  toDagNodes,
+  type SpawnedItem,
+} from '../src/core/spawned'
 import type { DagEdge } from '../src/core/dag'
 import type { Facet } from '../src/lib/trak/refs/types'
 
@@ -14,6 +27,7 @@ const facet = (
     parentId?: string | null
     status?: string
     title?: string
+    tags?: string[]
   } = {},
 ): Facet => ({
   id,
@@ -25,9 +39,10 @@ const facet = (
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
   // meta.conversation lives in the extensible bag, not the declared FacetMeta.
-  meta: (opts.conversation
-    ? { conversation: opts.conversation }
-    : {}) as unknown as Facet['meta'],
+  meta: ({
+    ...(opts.conversation ? { conversation: opts.conversation } : {}),
+    ...(opts.tags ? { tags: opts.tags } : {}),
+  }) as unknown as Facet['meta'],
 })
 
 const CONV = 'f4bd4902-fae2-44e3-bf8b-5b0bc07d8446'
@@ -73,7 +88,15 @@ describe('spawnedBy', () => {
       [facet('a', { conversation: CONV, parentId: 'home-1', status: 'closed', title: 'A' })],
       CONV,
     )
-    expect(got).toEqual([{ id: 'a', title: 'A', status: 'closed', homeId: 'home-1' }])
+    expect(got).toEqual([{ id: 'a', title: 'A', status: 'closed', homeId: 'home-1', tags: [] }])
+  })
+
+  test('carries meta.tags (the project/concept axes read these)', () => {
+    const got = spawnedBy(
+      [facet('a', { conversation: CONV, tags: ['trak-ui', 'view'] })],
+      CONV,
+    )
+    expect(got[0]!.tags).toEqual(['trak-ui', 'view'])
   })
 
   test('keeps facets across ALL statuses (no status filter)', () => {
@@ -118,6 +141,182 @@ describe('groupByHome', () => {
     const items = spawnedBy([facet('a', { conversation: CONV, parentId: 'home-x' })], CONV)
     const groups = groupByHome(items)
     expect(groups[0]!.homeTitle).toBeNull()
+  })
+})
+
+// ─── TE-25: group-by-axis (organize switcher) ───────────────────────────────
+
+describe('tagsOf', () => {
+  test('reads a string[] meta.tags', () => {
+    expect(tagsOf(facet('a', { tags: ['trak-ui', 'view'] }))).toEqual(['trak-ui', 'view'])
+  })
+  test('empty when absent', () => {
+    expect(tagsOf(facet('a'))).toEqual([])
+  })
+  test('drops non-string / empty entries defensively', () => {
+    const f = facet('a')
+    ;(f.meta as unknown as Record<string, unknown>)['tags'] = ['ok', 42, '', null, 'two']
+    expect(tagsOf(f)).toEqual(['ok', 'two'])
+  })
+  test('empty when meta.tags is not an array', () => {
+    const f = facet('a')
+    ;(f.meta as unknown as Record<string, unknown>)['tags'] = 'trak-ui'
+    expect(tagsOf(f)).toEqual([])
+  })
+})
+
+const item = (
+  id: string,
+  opts: { tags?: string[]; homeId?: string | null; status?: string } = {},
+): SpawnedItem => ({
+  id,
+  title: id.toUpperCase(),
+  status: opts.status ?? 'active',
+  homeId: opts.homeId ?? null,
+  tags: opts.tags ?? [],
+})
+
+describe('groupByProject (tags axis)', () => {
+  test('fans a multi-tagged facet OUT into each tag bucket', () => {
+    const groups = groupByProject([item('a', { tags: ['trak-ui', 'view'] })])
+    expect(groups.map((g) => g.label)).toEqual(['trak-ui', 'view'])
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a'])
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['a'])
+  })
+
+  test('groups by shared tag, buckets ordered by first appearance', () => {
+    const groups = groupByProject([
+      item('a', { tags: ['trak-ui'] }),
+      item('b', { tags: ['plexus-trak'] }),
+      item('c', { tags: ['trak-ui'] }),
+    ])
+    expect(groups.map((g) => g.label)).toEqual(['trak-ui', 'plexus-trak'])
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a', 'c'])
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['b'])
+  })
+
+  test('untagged facets land in a catch-all bucket sorted LAST', () => {
+    const groups = groupByProject([
+      item('a', { tags: ['skills'] }),
+      item('b'), // untagged
+    ])
+    expect(groups.map((g) => g.label)).toEqual(['skills', '· untagged'])
+    expect(groups[1]!.key).toBeNull()
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['b'])
+  })
+
+  test('no untagged bucket when every facet has a tag', () => {
+    const groups = groupByProject([item('a', { tags: ['x'] })])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.homeId).toBeNull()
+  })
+
+  test('empty input yields no groups', () => {
+    expect(groupByProject([])).toEqual([])
+  })
+})
+
+describe('groupByMilestone (parent-scope axis)', () => {
+  test('groups by home (parent_id), homeless bucket last, label = title', () => {
+    const groups = groupByMilestone(
+      [
+        item('a', { homeId: 'scope-1' }),
+        item('b', { homeId: null }),
+        item('c', { homeId: 'scope-1' }),
+      ],
+      (id) => (id === 'scope-1' ? 'Scope One' : undefined),
+    )
+    expect(groups.map((g) => g.key)).toEqual(['scope-1', null])
+    expect(groups[0]!.label).toBe('Scope One')
+    expect(groups[0]!.homeId).toBe('scope-1') // enables the navigate link
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a', 'c'])
+    expect(groups[1]!.label).toBe('forest root')
+    expect(groups[1]!.homeId).toBeNull()
+  })
+
+  test('falls back to the home id as label when the title is unresolved', () => {
+    const groups = groupByMilestone([item('a', { homeId: 'scope-x' })])
+    expect(groups[0]!.label).toBe('scope-x')
+  })
+})
+
+describe('groupByConcept (chosen-tag axis)', () => {
+  const items = [
+    item('a', { tags: ['trak-ui', 'view'] }),
+    item('b', { tags: ['plexus-trak'] }),
+    item('c', { tags: ['view'] }),
+  ]
+
+  test('partitions into the matching bucket (first) and the rest', () => {
+    const groups = groupByConcept(items, 'view')
+    expect(groups.map((g) => g.label)).toEqual(['view', '· other'])
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a', 'c'])
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['b'])
+  })
+
+  test('matches case-insensitively as a substring of any tag', () => {
+    const groups = groupByConcept([item('a', { tags: ['Trak-UI'] })], 'trak')
+    expect(groups[0]!.label).toBe('trak')
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a'])
+  })
+
+  test('only the matching bucket when everything matches', () => {
+    const groups = groupByConcept([item('a', { tags: ['view'] })], 'view')
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.key).toBe('view')
+  })
+
+  test('only the rest bucket when nothing matches', () => {
+    const groups = groupByConcept([item('a', { tags: ['x'] })], 'nope')
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.label).toBe('· other')
+  })
+
+  test('empty/whitespace concept yields one all-items bucket', () => {
+    const groups = groupByConcept(items, '   ')
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.label).toBe('· other')
+    expect(groups[0]!.items).toHaveLength(3)
+  })
+
+  test('empty concept with no items yields no groups', () => {
+    expect(groupByConcept([], '')).toEqual([])
+  })
+})
+
+describe('spawnedTags', () => {
+  test('distinct tags in first-appearance order', () => {
+    const tags = spawnedTags([
+      item('a', { tags: ['trak-ui', 'view'] }),
+      item('b', { tags: ['plexus-trak', 'view'] }),
+      item('c'),
+    ])
+    expect(tags).toEqual(['trak-ui', 'view', 'plexus-trak'])
+  })
+})
+
+describe('groupSpawned (axis dispatcher)', () => {
+  const items = [
+    item('a', { tags: ['trak-ui'], homeId: 'scope-1' }),
+    item('b', { tags: ['skills'], homeId: 'scope-2' }),
+  ]
+
+  test('dependency axis returns no buckets (the DAG renders it)', () => {
+    expect(groupSpawned('dependency', items)).toEqual([])
+  })
+  test('project axis dispatches to groupByProject', () => {
+    expect(groupSpawned('project', items).map((g) => g.label)).toEqual(['trak-ui', 'skills'])
+  })
+  test('milestone axis dispatches to groupByMilestone with titleOf', () => {
+    const groups = groupSpawned('milestone', items, {
+      titleOf: (id) => (id === 'scope-1' ? 'Scope One' : undefined),
+    })
+    expect(groups.map((g) => g.label)).toEqual(['Scope One', 'scope-2'])
+  })
+  test('concept axis dispatches to groupByConcept with the concept keyword', () => {
+    const groups = groupSpawned('concept', items, { concept: 'trak-ui' })
+    expect(groups[0]!.label).toBe('trak-ui')
+    expect(groups[0]!.items.map((i) => i.id)).toEqual(['a'])
   })
 })
 

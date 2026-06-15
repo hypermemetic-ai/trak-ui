@@ -20,10 +20,14 @@ import type { DagEdge, DagNode } from './dag'
 import {
   spawnedBy,
   groupByHome,
+  groupSpawned,
+  spawnedTags,
   toDagNodes,
   interEdges,
   type SpawnedItem,
   type SpawnedGroup,
+  type AxisGroup,
+  type GroupAxis,
 } from './spawned'
 
 /** Bounded-concurrency map over a work list (mirrors the WorkloadStore's
@@ -50,6 +54,13 @@ export interface SpawnedStore {
   items: Accessor<SpawnedItem[]>
   /** The spawned set grouped by home (titles resolved via `titleOf`). */
   groups: Accessor<SpawnedGroup[]>
+  /** TE-25: the spawned set grouped along `axis` into uniform labeled buckets
+   *  (project=tags / milestone=parent scope / concept=chosen tag). Empty for
+   *  the `dependency` axis (that lens is the DAG). `concept` selects the
+   *  partition keyword for the concept axis. Home titles resolve via `titleOf`. */
+  axisGroups: (axis: GroupAxis, concept?: string) => AxisGroup[]
+  /** Distinct tags across the spawned set — the concept-axis candidates. */
+  tags: Accessor<string[]>
   /** The gathered facets as flat DagNodes — the node-set the SPAWNED DAG
    *  lays out. These back the renderer directly so spawned facets render
    *  even when absent from the WorkloadStore's loaded subtree. */
@@ -87,6 +98,9 @@ export function createSpawnedStore(
   const [conversationId, setConversationId] = createSignal<string | null>(null)
 
   const groups = (): SpawnedGroup[] => groupByHome(items(), opts.titleOf)
+  const axisGroups = (axis: GroupAxis, concept?: string): AxisGroup[] =>
+    groupSpawned(axis, items(), { titleOf: opts.titleOf, concept })
+  const tags = (): string[] => spawnedTags(items())
 
   // Gather the inter-edges of the spawned set: fetch each gathered facet's
   // outgoing links, keep only edges whose BOTH endpoints are in the set. The
@@ -156,6 +170,8 @@ export function createSpawnedStore(
     loadError,
     items,
     groups,
+    axisGroups,
+    tags,
     nodes,
     edges,
     edgesLoading,

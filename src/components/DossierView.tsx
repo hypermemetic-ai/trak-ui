@@ -54,6 +54,7 @@ import {
 import { layoutSubtreeDag } from '@core/subtree-dag'
 import { dagDepth, setDagDepth } from '@core/dag-depth'
 import { createSpawnedStore } from '@core/spawned-store'
+import { GROUP_AXES, AXIS_LABELS, type GroupAxis } from '@core/spawned'
 import { createRelationshipsStore } from '@core/relationships-store'
 import { relArrow, relCount, type RelGroup } from '@core/relationships'
 import { createScopeForceSim } from '@core/scope-force'
@@ -953,7 +954,18 @@ export function DossierView(props: {
   // the Execution DAG uses (layoutScopeDag already takes an arbitrary node-set
   // + edge-set), fed the gathered nodes + their inter-edges. Hide-mode drops
   // filtered-out nodes here too. The list stays as a cheap fallback toggle.
-  const [spawnedView, setSpawnedView] = createSignal<'dag' | 'list'>('dag')
+  // TE-25: the organize axis — group the gathered set by Project (tags),
+  // Milestone (parent scope), or Concept (a chosen tag), with the Dependency
+  // DAG as one lens. Mirrors the inbox's lens switcher (work-views.ts). The
+  // Dependency axis renders the DAG; the others render labeled buckets. The
+  // chosen axis is session-local component state (not URL'd).
+  const [spawnedAxis, setSpawnedAxis] = createSignal<GroupAxis>('dependency')
+  // The concept-axis keyword — defaults to the first available tag when the
+  // user switches to the concept axis without one chosen.
+  const [conceptTag, setConceptTag] = createSignal<string>('')
+  const spawnedGroups = createMemo(() =>
+    spawned.axisGroups(spawnedAxis(), conceptTag()),
+  )
   const spawnedNodeOf = (id: string): DagNode | undefined =>
     spawned.nodes().find((n) => n.id === id) ?? props.store.node(id)
   const spawnedLayout = createMemo<ScopeDagLayout | null>(() => {
@@ -1992,49 +2004,74 @@ export function DossierView(props: {
                         {spawned.items().length} facet
                         {spawned.items().length === 1 ? '' : 's'} this conversation
                         spawned (by provenance · meta.conversation)
-                        {spawnedView() === 'dag'
+                        {spawnedAxis() === 'dependency'
                           ? ' · their inter-dependencies as a DAG'
-                          : ' · grouped by home'}
+                          : spawnedAxis() === 'project'
+                            ? ' · grouped by project (tags)'
+                            : spawnedAxis() === 'milestone'
+                              ? ' · grouped by milestone (parent scope)'
+                              : ' · grouped by concept (tag)'}
                       </span>
                       <Show when={spawned.loading() || spawned.edgesLoading()}>
                         <span class="dossier-edges-loading">
                           {spawned.loading() ? 'gathering…' : 'wiring edges…'}
                         </span>
                       </Show>
-                      {/* DAG | List toggle — the DAG is the default; the flat
-                          grouped list stays one click away. */}
+                      {/* TE-25 organize switcher — group the gathered set by
+                          axis. Dependency = the DAG; Project/Milestone/Concept
+                          surface the structure already in tags + parent_id.
+                          Mirrors the inbox's lens switcher (work-views). */}
                       <div
-                        class="dossier-depth-toggle"
-                        role="group"
-                        aria-label="Spawned view"
+                        class="dossier-depth-toggle dossier-spawned-axes"
+                        role="tablist"
+                        aria-label="organize spawned by"
                       >
-                        <button
-                          type="button"
-                          data-spawned-view="dag"
-                          class={spawnedView() === 'dag' ? 'on' : ''}
-                          aria-pressed={spawnedView() === 'dag'}
-                          title="the provenance set as a DAG (the default)"
-                          onClick={() => setSpawnedView('dag')}
-                        >
-                          DAG
-                        </button>
-                        <button
-                          type="button"
-                          data-spawned-view="list"
-                          class={spawnedView() === 'list' ? 'on' : ''}
-                          aria-pressed={spawnedView() === 'list'}
-                          title="the flat list, grouped by home"
-                          onClick={() => setSpawnedView('list')}
-                        >
-                          List
-                        </button>
+                        <For each={GROUP_AXES}>
+                          {(axis) => (
+                            <button
+                              type="button"
+                              role="tab"
+                              data-spawned-axis={axis}
+                              aria-selected={spawnedAxis() === axis}
+                              class={spawnedAxis() === axis ? 'on' : ''}
+                              title={`organize by ${AXIS_LABELS[axis].toLowerCase()}`}
+                              onClick={() => {
+                                // First switch to Concept with no tag chosen:
+                                // default to the first available tag.
+                                if (
+                                  axis === 'concept' &&
+                                  conceptTag() === '' &&
+                                  spawned.tags().length > 0
+                                ) {
+                                  setConceptTag(spawned.tags()[0]!)
+                                }
+                                setSpawnedAxis(axis)
+                              }}
+                            >
+                              {AXIS_LABELS[axis]}
+                            </button>
+                          )}
+                        </For>
                       </div>
+                      {/* Concept axis: pick which tag is the partition. */}
+                      <Show when={spawnedAxis() === 'concept' && spawned.tags().length > 0}>
+                        <select
+                          class="dossier-spawned-concept"
+                          aria-label="concept tag"
+                          value={conceptTag()}
+                          onChange={(e) => setConceptTag(e.currentTarget.value)}
+                        >
+                          <For each={spawned.tags()}>
+                            {(t) => <option value={t}>{t}</option>}
+                          </For>
+                        </select>
+                      </Show>
                     </div>
                     <Show when={spawned.loadError()}>
                       <p class="error">{spawned.loadError()}</p>
                     </Show>
-                    {/* ── DAG view: same renderer/lens as the Execution DAG ── */}
-                    <Show when={spawnedView() === 'dag'}>
+                    {/* ── Dependency axis: same renderer/lens as the Execution DAG ── */}
+                    <Show when={spawnedAxis() === 'dependency'}>
                       <Show
                         when={spawnedLayout()}
                         fallback={<p class="dossier-empty">gathering the provenance DAG…</p>}
@@ -2057,27 +2094,33 @@ export function DossierView(props: {
                         )}
                       </Show>
                     </Show>
-                    {/* ── List fallback: the flat grouped list ─────────────── */}
-                    <Show when={spawnedView() === 'list'}>
+                    {/* ── Grouped axes: project / milestone / concept buckets ── */}
+                    <Show when={spawnedAxis() !== 'dependency'}>
                     <div class="dossier-spawned-groups">
-                      <For each={spawned.groups()}>
+                      <For each={spawnedGroups()}>
                         {(g) => (
-                          <div class="dossier-spawned-group" data-home-id={g.homeId ?? ''}>
+                          <div
+                            class="dossier-spawned-group"
+                            data-group-key={g.key ?? ''}
+                            data-group-label={g.label}
+                          >
                             <div class="dossier-spawned-home">
                               <Show
                                 when={g.homeId}
-                                fallback={<span class="dossier-spawned-home-name">forest root</span>}
+                                fallback={
+                                  <span class="dossier-spawned-home-name">{g.label}</span>
+                                }
                               >
                                 {(homeId) => (
                                   <button
                                     type="button"
                                     class="dossier-spawned-home-link"
-                                    title={g.homeTitle ?? homeId()}
+                                    title={g.label}
                                     onClick={() => go(homeId())}
                                   >
                                     <span class="dossier-spawned-home-arrow">↖</span>
                                     <span class="dossier-spawned-home-name">
-                                      {g.homeTitle ? codeOf(g.homeTitle) : shortId(homeId())}
+                                      {codeOf(g.label)}
                                     </span>
                                   </button>
                                 )}
