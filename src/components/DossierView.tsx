@@ -54,6 +54,8 @@ import {
 import { layoutSubtreeDag } from '@core/subtree-dag'
 import { dagDepth, setDagDepth } from '@core/dag-depth'
 import { createSpawnedStore } from '@core/spawned-store'
+import { createRelationshipsStore } from '@core/relationships-store'
+import { relArrow, relCount, type RelGroup } from '@core/relationships'
 import { createScopeForceSim } from '@core/scope-force'
 import { pendingSectionJump, clearSectionJump } from '@core/section-jump'
 import type { RootSummary } from '@core/roots'
@@ -916,6 +918,20 @@ export function DossierView(props: {
     return depGroups(id, props.store.edges(), (other) => !!props.store.node(other))
   })
 
+  // ── Relationships (TE-26): EVERY edge on the open facet ──────────────────
+  // The Dependencies prose above only sees the WorkloadStore's OUTGOING-only
+  // cohort edges; this panel issues one `facet.links(id, 'both')` so all kinds
+  // and both directions show, with the other endpoint's title resolved.
+  const rels = createRelationshipsStore(props.conn, props.store.session, {
+    storeTitleOf: (id) => props.store.node(id)?.title,
+  })
+  createEffect(() => {
+    const id = docId()
+    if (id) void rels.load(id)
+  })
+  const relGroupList = createMemo<RelGroup[]>(() => rels.groups())
+  const relTotal = createMemo<number>(() => relCount(relGroupList()))
+
   // ── CONV-GATHER: what this conversation spawned (provenance-gathered) ─────
   // A conversation facet's work is scattered OUT in the forest and linked back
   // via `meta.conversation`; the parent_id subtree alone renders it ~empty.
@@ -1183,6 +1199,50 @@ export function DossierView(props: {
       </div>
     </Show>
   )
+
+  // TE-26: a kind group's rows — outbound then inbound, each row an arrow +
+  // the other endpoint (clickable; title resolved via the relationships store,
+  // falling back to the short id until the bounded get() lands).
+  const RelKindGroup = (p: { group: RelGroup }) => {
+    const rows = () => [...p.group.out, ...p.group.in]
+    return (
+      <div class="dossier-rel-group" data-rel-kind={p.group.kind}>
+        <span class="dossier-rel-kind">
+          {p.group.label} ({rows().length})
+        </span>
+        <div class="dossier-rel-rows">
+          <For each={rows()}>
+            {(r) => {
+              const node = (): DagNode | undefined => props.store.node(r.otherId)
+              const title = (): string | undefined => rels.titleOf(r.otherId)
+              return (
+                <button
+                  type="button"
+                  class="dossier-rel-row"
+                  data-rel-dir={r.direction}
+                  data-ref-id={r.otherId}
+                  title={`${r.direction === 'out' ? 'outbound' : 'inbound'} ${p.group.kind} · ${title() ?? r.otherId}`}
+                  onClick={() => go(r.otherId)}
+                >
+                  <span
+                    class="dossier-rel-arrow"
+                    aria-label={r.direction === 'out' ? 'outbound' : 'inbound'}
+                  >
+                    {relArrow(r.direction)}
+                  </span>
+                  <span
+                    class="dossier-dot"
+                    style={{ background: node() ? statusHex(node()!.status) : '#3a4154' }}
+                  />
+                  <span class="dossier-rel-title">{title() ?? shortId(r.otherId)}</span>
+                </button>
+              )
+            }}
+          </For>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div class="dossier">
@@ -1577,6 +1637,12 @@ export function DossierView(props: {
                   <button type="button" onClick={() => scrollToSection('dossier-sec-deps')}>
                     Dependencies
                   </button>
+                  <button type="button" onClick={() => scrollToSection('dossier-sec-rels')}>
+                    Relationships
+                    <Show when={relTotal() > 0}>
+                      <span class="dossier-toc-n">{relTotal()}</span>
+                    </Show>
+                  </button>
                   <Show when={hasSpawned()}>
                     <button
                       type="button"
@@ -1882,6 +1948,37 @@ export function DossierView(props: {
                       <DepRefs verb="Needed by" refs={deps()!.neededBy} />
                       <DepRefs verb="Relates to" refs={deps()!.relates} />
                       <DepRefs verb="Duplicates" refs={deps()!.duplicates} />
+                    </div>
+                  </Show>
+                </section>
+
+                {/* ── Relationships (TE-26) — EVERY edge, both directions ─── */}
+                <section id="dossier-sec-rels" class="dossier-section">
+                  <div class="dossier-sec-head">
+                    Relationships
+                    <span class="hint">
+                      all edges on this facet — every kind, both directions
+                      (→ out · ← in)
+                    </span>
+                    <Show when={rels.loading()}>
+                      <span class="dossier-edges-loading">loading…</span>
+                    </Show>
+                  </div>
+                  <Show when={rels.loadError()}>
+                    <p class="error">{rels.loadError()}</p>
+                  </Show>
+                  <Show
+                    when={relTotal() > 0}
+                    fallback={
+                      <Show when={!rels.loading()}>
+                        <p class="dossier-empty">No relationships on this facet.</p>
+                      </Show>
+                    }
+                  >
+                    <div class="dossier-rel-block">
+                      <For each={relGroupList()}>
+                        {(g) => <RelKindGroup group={g} />}
+                      </For>
                     </div>
                   </Show>
                 </section>

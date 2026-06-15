@@ -2127,6 +2127,60 @@ body {
   font-style: italic;
 }
 
+/* TE-26: Relationships panel — EVERY edge on the facet, grouped by kind,
+   each row an arrow (→ out / ← in) + status dot + the other endpoint's
+   title. Shares the dep palette; rows go full-width and scannable. */
+.dossier-rel-block {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13.5px;
+  color: #c3cad8;
+}
+.dossier-rel-kind {
+  color: #8a93a6;
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  display: block;
+  margin-bottom: 4px;
+}
+.dossier-rel-rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dossier-rel-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #11141b;
+  border: 1px solid #1f2430;
+  border-radius: 6px;
+  padding: 2px 9px;
+  cursor: pointer;
+  color: #d4dae6;
+  font-size: 12.5px;
+  white-space: nowrap;
+  max-width: 420px;
+  overflow: hidden;
+}
+.dossier-rel-row:hover { border-color: #38415a; background: #181d2a; }
+.dossier-rel-row .dossier-dot { width: 7px; height: 7px; flex: 0 0 auto; }
+.dossier-rel-arrow {
+  color: #8a93a6;
+  font-weight: 700;
+  font-size: 13px;
+  flex: 0 0 auto;
+}
+.dossier-rel-row[data-rel-dir='out'] .dossier-rel-arrow { color: #6fb3ff; }
+.dossier-rel-row[data-rel-dir='in'] .dossier-rel-arrow { color: #c08bff; }
+.dossier-rel-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* the dossier's notes thread inherits the panel styles (.dag-notes); widen
    the compose box to the document column. */
 .dossier-doc .dag-notes { border-top: none; padding-top: 0; margin-top: 0; }
