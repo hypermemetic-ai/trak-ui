@@ -32,6 +32,9 @@ export interface WorkItem {
   /** meta.needs verbatim (e.g. "human") — null when absent. */
   needs: string | null
   priority: string | null
+  /** meta.urgent (the agent's "look at this" flag) — true when the meta bag
+   *  carries `urgent: true`. Read defensively like needs (extensible meta). */
+  urgent: boolean
   createdAt: string
   updatedAt: string
 }
@@ -39,15 +42,16 @@ export interface WorkItem {
 /** The work lenses, in switcher order. Extensible: add a key here + an entry
  *  in LENS_LABELS and a branch in itemsForLens (or a predicate registry) to
  *  introduce a new criteria filter later. */
-export type WorkLens = 'decisions' | 'active' | 'blocked' | 'pending'
+export type WorkLens = 'decisions' | 'active' | 'blocked' | 'pending' | 'urgent'
 
-export const WORK_LENSES: readonly WorkLens[] = ['decisions', 'active', 'blocked', 'pending']
+export const WORK_LENSES: readonly WorkLens[] = ['decisions', 'active', 'blocked', 'pending', 'urgent']
 
 export const LENS_LABELS: Record<WorkLens, string> = {
   decisions: 'Decisions',
   active: 'Active',
   blocked: 'Blocked',
   pending: 'Pending',
+  urgent: 'Urgent',
 }
 
 /** Read `meta.needs` off a facet's loosely-typed meta bag. The generated
@@ -57,6 +61,14 @@ export function needsOf(facet: Facet): string | null {
   const meta = facet.meta as unknown as Record<string, unknown> | null | undefined
   const v = meta?.['needs']
   return typeof v === 'string' && v.length > 0 ? v : null
+}
+
+/** Read `meta.urgent` off a facet's loosely-typed meta bag. The agent's
+ *  "look at this" flag lives in the extensible remainder (not declared on
+ *  FacetMeta) — read it defensively. Only a literal boolean `true` counts. */
+export function urgentOf(facet: Facet): boolean {
+  const meta = facet.meta as unknown as Record<string, unknown> | null | undefined
+  return meta?.['urgent'] === true
 }
 
 /** Project a grep Facet into the flat WorkItem the lenses operate on. */
@@ -69,6 +81,7 @@ export function toWorkItem(f: Facet): WorkItem {
     tags: f.meta?.tags ?? [],
     needs: needsOf(f),
     priority: f.meta?.priority ?? null,
+    urgent: urgentOf(f),
     createdAt: f.createdAt,
     updatedAt: f.updatedAt,
   }
@@ -119,6 +132,17 @@ export function isActive(item: WorkItem): boolean {
 /** Pending/Ratify lens: the old ratification queue, status == pending. */
 export function isPending(item: WorkItem): boolean {
   return item.status.toLowerCase() === 'pending'
+}
+
+/** Priorities that count as urgent on their own (case-insensitive). */
+const URGENT_PRIORITIES = new Set(['high', 'critical'])
+
+/** Urgent lens: facets the agent (or anyone) has flagged for attention —
+ *  `meta.urgent === true` (primary) OR a high/critical priority. The channel
+ *  for "the agent made something to look at". Any kind / status. */
+export function isUrgent(item: WorkItem): boolean {
+  if (item.urgent) return true
+  return URGENT_PRIORITIES.has((item.priority ?? '').toLowerCase())
 }
 
 // ─── Blocked lens (needs edges + subtree) ───────────────────────────────────
@@ -260,6 +284,8 @@ export function itemsForLens(
       return items.filter(isActive)
     case 'pending':
       return items.filter(isPending)
+    case 'urgent':
+      return items.filter(isUrgent)
     case 'blocked':
       return blockedItems(items, edges)
   }

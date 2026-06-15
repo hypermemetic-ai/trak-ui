@@ -146,7 +146,9 @@ export function WorkViewsView(props: WorkViewsViewProps) {
                   ? 'nothing picked up right now'
                   : work.lens() === 'blocked'
                     ? 'nothing blocked'
-                    : 'nothing pending'}
+                    : work.lens() === 'urgent'
+                      ? 'nothing flagged urgent'
+                      : 'nothing pending'}
             </p>
           </div>
         </Show>

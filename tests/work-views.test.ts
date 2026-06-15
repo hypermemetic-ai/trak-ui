@@ -5,6 +5,8 @@ import { describe, expect, test } from 'bun:test'
 import {
   toWorkItem,
   needsOf,
+  urgentOf,
+  isUrgent,
   isSpike,
   isOpenSpike,
   needsHuman,
@@ -31,6 +33,8 @@ const item = (
     tags?: string[]
     needs?: string | null
     parentId?: string | null
+    priority?: string | null
+    urgent?: boolean
   } = {},
 ): WorkItem => ({
   id,
@@ -39,7 +43,8 @@ const item = (
   parentId: opts.parentId ?? null,
   tags: opts.tags ?? [],
   needs: opts.needs ?? null,
-  priority: null,
+  priority: opts.priority ?? null,
+  urgent: opts.urgent ?? false,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
 })
@@ -131,6 +136,54 @@ describe('isDecision / isActive / isPending', () => {
   test('pending == status pending', () => {
     expect(isPending(item('a', { status: 'pending' }))).toBe(true)
     expect(isPending(item('a', { status: 'open' }))).toBe(false)
+  })
+})
+
+// ─── urgent lens (TE-27) ───────────────────────────────────────────────────────
+
+describe('urgentOf / isUrgent', () => {
+  const facet = (meta: Record<string, unknown>): Facet => ({
+    id: 'u',
+    title: 'u',
+    status: 'open',
+    parentId: null,
+    body: null,
+    owner: 'ben',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    meta: meta as unknown as Facet['meta'],
+  })
+
+  test('urgentOf reads meta.urgent === true defensively', () => {
+    expect(urgentOf(facet({ urgent: true }))).toBe(true)
+    expect(urgentOf(facet({ urgent: false }))).toBe(false)
+    expect(urgentOf(facet({}))).toBe(false)
+    // truthy-but-not-true values do NOT count (literal boolean only)
+    expect(urgentOf(facet({ urgent: 'true' }))).toBe(false)
+    expect(urgentOf(facet({ urgent: 1 }))).toBe(false)
+  })
+
+  test('toWorkItem projects meta.urgent', () => {
+    expect(toWorkItem(facet({ urgent: true })).urgent).toBe(true)
+    expect(toWorkItem(facet({})).urgent).toBe(false)
+  })
+
+  test('urgent when meta.urgent flag is set (primary), any status', () => {
+    expect(isUrgent(item('a', { urgent: true }))).toBe(true)
+    expect(isUrgent(item('a', { urgent: true, status: 'done' }))).toBe(true)
+  })
+
+  test('urgent when priority is high/critical (case-insensitive)', () => {
+    expect(isUrgent(item('a', { priority: 'high' }))).toBe(true)
+    expect(isUrgent(item('a', { priority: 'critical' }))).toBe(true)
+    expect(isUrgent(item('a', { priority: 'CRITICAL' }))).toBe(true)
+  })
+
+  test('not urgent without the flag or a high/critical priority', () => {
+    expect(isUrgent(item('a'))).toBe(false)
+    expect(isUrgent(item('a', { priority: 'low' }))).toBe(false)
+    expect(isUrgent(item('a', { priority: 'medium' }))).toBe(false)
+    expect(isUrgent(item('a', { urgent: false }))).toBe(false)
   })
 })
 
@@ -261,9 +314,17 @@ describe('itemsForLens', () => {
     item('pend', { status: 'pending' }),
     item('t', { status: 'open' }),
     item('prereq', { status: 'active' }),
+    item('urg-flag', { status: 'open', urgent: true }),
+    item('urg-prio', { status: 'open', priority: 'critical' }),
   ]
   const edges = [dep('t', 'prereq')]
 
+  test('urgent = flagged or high/critical priority', () => {
+    expect(itemsForLens('urgent', items, edges).map((i) => i.id).sort()).toEqual([
+      'urg-flag',
+      'urg-prio',
+    ])
+  })
   test('decisions = open spikes', () => {
     expect(itemsForLens('decisions', items, edges).map((i) => i.id).sort()).toEqual([
       'd-human',

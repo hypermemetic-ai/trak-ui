@@ -27,6 +27,7 @@ import {
   needsYou,
   isActive,
   isPending,
+  isUrgent,
   blockedItems,
   type WorkItem,
   type WorkLens,
@@ -59,6 +60,7 @@ export interface WorkViewsCounts {
   active: number
   blocked: number
   pending: number
+  urgent: number
   /** Decisions narrowed to needs == human (the sub-filter's own count). */
   needsYou: number
 }
@@ -113,6 +115,7 @@ export function createWorkViewsStore(
       decisions: all.filter(isDecision).length,
       active: all.filter(isActive).length,
       pending: all.filter(isPending).length,
+      urgent: all.filter(isUrgent).length,
       blocked: blockedItems(all, e).length,
       needsYou: all.filter(needsYou).length,
     }
